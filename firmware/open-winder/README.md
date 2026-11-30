@@ -24,6 +24,19 @@ defcal
 start
 ```
 
+For a bass pickup, load a recipe instead of typing the job (run `defcal` first, since it reloads rpm and space):
+
+```
+defcal
+recipe pbass        (or pbass-rw, jbass-neck, jbass-bridge; send recipes for the list)
+wire 43 hf          (optional: a different wire sets space to its outside diameter)
+turns 9500          (optional: your own turn count)
+saverecipe my-pbass
+start
+```
+
+The built-in turn counts are rough starting points. Adjust them to your bobbin and target DC resistance.
+
 Wiring for every pin used here is in `../../hardware/wiring/open_winder_wiring.csv`.
 
 See `../../docs/bugs-and-fixes.md` for known issues and `../../docs/rebuild-architecture.md` for the planned ISR-based rewrite.

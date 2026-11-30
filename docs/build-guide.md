@@ -484,6 +484,34 @@ At a tap the spindle brakes early so it stops on the exact count, and the state 
 | `clearcalprofile` | Any | Clears the in-memory profile; `defcal` reloads it from the code |
 | `importcal`, `applycalprofile` | — | Disabled; reply `ERR` |
 
+### Pickup recipes
+
+| Command | What it does |
+| --- | --- |
+| `recipes` | Lists the built-in recipes and the ones you saved |
+| `recipe <name>` | Loads `dir`, `rpm`, `turns`, `space`, chaos and taps, and marks the required settings entered. Refused while moving or with a wind paused |
+| `saverecipe <name>` | Stores the current job under a name (1–15 characters: a–z, 0–9, `-`, `_`). 8 slots; saving an existing name replaces it |
+| `delrecipe <name>` | Removes a saved recipe |
+| `wire <41–44> [pe\|poly\|sf\|hf]` | Sets `space` to the wire's typical outside diameter. `pe`, `poly` and `sf` are single build (the default); `hf` is heavy formvar. With a valid window it also prints turns per layer |
+
+**Built-in recipes.** All use 42 AWG single build (`space 0.071`) at 400 rpm with the default chaos. The turn counts are rough starting points, not factory specs. Bobbins differ, so adjust turns to hit your target DC resistance, then `saverecipe` your version.
+
+| Name | Turns | Dir | For |
+| --- | --- | --- | --- |
+| `pbass` | 10,000 | cw | One half of a P-bass split coil |
+| `pbass-rw` | 10,000 | ccw | The other, reverse-wound half |
+| `jbass-neck` | 8,000 | cw | J-bass neck pickup |
+| `jbass-bridge` | 8,500 | cw | J-bass bridge pickup; a few more turns than the neck to balance output. For a reverse-wound bridge, send `dir ccw` after loading |
+
+**Wire sizes used by `wire`** (typical outside diameter in mm; spools vary by a few µm):
+
+| AWG | Bare copper | Single build (`pe`, `poly`, `sf`) | Heavy build (`hf`) |
+| --- | --- | --- | --- |
+| 41 | 0.071 | 0.079 | 0.086 |
+| 42 | 0.064 | 0.071 | 0.076 |
+| 43 | 0.056 | 0.064 | 0.069 |
+| 44 | 0.051 | 0.056 | 0.061 |
+
 ### Saved settings
 
 | Command | What it does |
@@ -533,6 +561,18 @@ start           -> OK moving to bottom start position, then OK auto run started
 - Enter `rpm` and `space` after `defcal`, which resets them to 500 and 1.000.
 - A `STATUS` line prints every second during the wind. Automatic recalibration runs at 2,000, 4,000 and 6,000 turns and resumes on its own.
 - The spindle brakes early so it stops exactly on 8,000. The reply is `OK auto stopped` and the state becomes `TERMINATED`.
+
+### Wind from a recipe
+
+```text
+defcal              -> OK profile calibration complete, state=READY
+recipe jbass-neck   -> OK recipe jbass-neck (built-in) ... turns per layer
+turns 7800          (optional tweak)
+saverecipe jb-neck  (optional: keep your version)
+start
+```
+
+Load the recipe after `defcal`, because `defcal` reloads `rpm`, `space` and the chaos settings.
 
 ### Wind with taps
 

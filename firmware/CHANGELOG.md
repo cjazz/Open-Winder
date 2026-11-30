@@ -1,5 +1,12 @@
 # Firmware Changelog
 
+## Pickup recipes -- 2026-11-29 (unreleased, on top of saved settings)
+- `recipe <name>` loads a job preset (dir, rpm, turns, space, chaos, taps) and marks the four required settings entered. Built-ins: `pbass`, `pbass-rw`, `jbass-neck`, `jbass-bridge` (42 AWG single build, 400 rpm). Their turn counts are rough starting points, not factory specs.
+- `saverecipe <name>` stores the current job in one of 8 EEPROM slots; `delrecipe <name>` removes one; `recipes` lists built-in and saved recipes.
+- `wire <41-44> [pe|poly|sf|hf]` sets `space` to the wire's typical outside diameter and, with a valid window, prints turns per layer and the layer count.
+- Recipe changes are refused while moving or with a wind paused. Each slot has its own magic number, CRC-32 and range checks.
+- Compiles clean for Teensy 4.1 (Teensy core 1.62.0, all warnings on). Not yet confirmed on the machine.
+
 ## Saved settings -- 2026-11-29 (unreleased, on top of public r2)
 - New `save` command (alias `saveprofile`) writes the winding window (insets, offsets, soft zone, chaos, ramp), the job settings (dir, rpm, turns, space, taps), `driftcomp` and the tension calibration (zero + tare scale) to the Teensy 4.1 EEPROM. They load automatically at power-up.
 - `defcal` and `reset` use the saved window and settings when present instead of the code constants; their reply ends `(source=saved)` or `(source=code defaults)`.

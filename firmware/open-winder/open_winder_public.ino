@@ -501,6 +501,61 @@ static constexpr uint16_t SAVED_VERSION      = 1;
 static constexpr int      SAVED_EEPROM_ADDR  = 0;
 static_assert(sizeof(SavedSettings) <= 1024, "SavedSettings must fit comfortably in the Teensy 4.1 EEPROM (4284 bytes)");
 
+// -----------------------------------------------------------------------------
+// Pickup recipes: named job presets (dir / rpm / turns / space / chaos / taps).
+// Built-ins are rough STARTING POINTS for common bass pickups, not factory specs:
+// adjust turns to your bobbin, wire and target DC resistance, then saverecipe.
+// -----------------------------------------------------------------------------
+enum class WireBuild : uint8_t { SINGLE = 0, HEAVY = 1 };  // single = plain enamel / poly / single formvar
+
+// Typical nominal magnet-wire outside diameters, in micrometres (NEMA MW1000 style
+// tables; real spools vary a few um, so measure yours if pitch matters).
+struct WireSize { uint8_t awg; uint16_t bareUm; uint16_t singleUm; uint16_t heavyUm; };
+static constexpr WireSize WIRE_TABLE[] = {
+  {41, 71, 79, 86},
+  {42, 64, 71, 76},
+  {43, 56, 64, 69},
+  {44, 51, 56, 61},
+};
+
+struct BuiltinRecipe {
+  const char* name;
+  const char* desc;
+  uint8_t   awg;
+  WireBuild build;
+  uint32_t  turns;
+  uint32_t  rpm;
+  bool      cw;
+};
+static constexpr BuiltinRecipe BUILTIN_RECIPES[] = {
+  {"pbass",        "P-bass split coil, one half (wind the other with pbass-rw)", 42, WireBuild::SINGLE, 10000, 400, true},
+  {"pbass-rw",     "P-bass split coil, reverse-wound half",                      42, WireBuild::SINGLE, 10000, 400, false},
+  {"jbass-neck",   "J-bass neck single coil",                                     42, WireBuild::SINGLE,  8000, 400, true},
+  {"jbass-bridge", "J-bass bridge single coil (a few more turns than the neck)",  42, WireBuild::SINGLE,  8500, 400, true},
+};
+
+static constexpr uint8_t RECIPE_NAME_LEN = 15;
+struct RecipeSlot {
+  uint32_t magic;
+  char     name[RECIPE_NAME_LEN + 1];
+  uint8_t  winderCW;
+  uint8_t  chaosEnable;
+  uint8_t  chaosPct;
+  uint8_t  tapCount;
+  uint16_t chaosPersistTurns;
+  uint32_t rpm;
+  uint32_t totalTurns;
+  int32_t  space_um;
+  uint32_t tapTargets[3];
+  uint32_t crc;            // CRC-32 of every byte before this field
+};
+
+static constexpr uint32_t RECIPE_MAGIC       = 0x3152574Fu;  // "OWR1"
+static constexpr int      RECIPE_EEPROM_ADDR = 1024;
+static constexpr uint8_t  RECIPE_SLOTS       = 8;
+static_assert(SAVED_EEPROM_ADDR + (int)sizeof(SavedSettings) <= RECIPE_EEPROM_ADDR, "recipes overlap saved settings");
+static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= E2END + 1, "recipe slots do not fit in EEPROM");
+
 struct ChaosEntropyInfo {
   uint32_t seedMicros = 0;
   uint32_t seedMillis = 0;
@@ -1599,9 +1654,8 @@ void clearCalProfile() {
 // -----------------------------------------------------------------------------
 // Saved settings (EEPROM): save / saved / clearsaved, loaded at power-up
 // -----------------------------------------------------------------------------
-uint32_t savedCrc32(const SavedSettings& s) {
-  const uint8_t* p = reinterpret_cast<const uint8_t*>(&s);
-  const size_t n = offsetof(SavedSettings, crc);
+uint32_t crc32Bytes(const void* data, size_t n) {
+  const uint8_t* p = static_cast<const uint8_t*>(data);
   uint32_t crc = 0xFFFFFFFFu;
   for (size_t i = 0; i < n; ++i) {
     crc ^= p[i];
@@ -1609,6 +1663,8 @@ uint32_t savedCrc32(const SavedSettings& s) {
   }
   return ~crc;
 }
+
+uint32_t savedCrc32(const SavedSettings& s) { return crc32Bytes(&s, offsetof(SavedSettings, crc)); }
 
 static constexpr int32_t MAX_SPACE_UM = (int32_t)(((int64_t)TRAV_STEPS_PER_REV * TRAV_STEP_NM) / 1000);
 
@@ -1799,6 +1855,279 @@ void printSavedSettings() {
   } else {
     Serial.println("none");
   }
+}
+
+// -----------------------------------------------------------------------------
+// Wire table and pickup recipes
+// -----------------------------------------------------------------------------
+const WireSize* findWire(uint32_t awg) {
+  for (const WireSize& w : WIRE_TABLE) if (w.awg == awg) return &w;
+  return nullptr;
+}
+
+uint16_t wireOdUm(const WireSize& w, WireBuild b) { return b == WireBuild::HEAVY ? w.heavyUm : w.singleUm; }
+
+bool parseWireBuild(const String& tok, WireBuild& out) {
+  if (tok.length() == 0 || tok == "pe" || tok == "poly" || tok == "sf" || tok == "single") { out = WireBuild::SINGLE; return true; }
+  if (tok == "hf" || tok == "heavy") { out = WireBuild::HEAVY; return true; }
+  return false;
+}
+
+// Turns that fit side by side across the current winding window at the current pitch.
+void printLayerEstimate() {
+  if (!(cal.hardValid && cal.softValid) || cfg.space_um <= 0) {
+    Serial.println("  (run cal or defcal to see turns per layer for your bobbin)");
+    return;
+  }
+  int32_t widthUm = stepsToUm(rt.effectiveTopSteps - rt.effectiveBottomSteps);
+  if (widthUm <= 0) return;
+  uint32_t perLayer = (uint32_t)(widthUm / cfg.space_um);
+  if (perLayer == 0) return;
+  Serial.print("  window "); Serial.print(umToMm(widthUm), 3);
+  Serial.print(" mm -> about "); Serial.print(perLayer);
+  Serial.print(" turns per layer, ");
+  Serial.print((float)cfg.totalTurns / (float)perLayer, 1);
+  Serial.println(" layers for the current turns");
+}
+
+bool validRecipeName(const String& n) {
+  if (n.length() == 0 || n.length() > RECIPE_NAME_LEN) return false;
+  for (unsigned i = 0; i < n.length(); ++i) {
+    char c = n[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+  }
+  return true;
+}
+
+const BuiltinRecipe* findBuiltinRecipe(const String& n) {
+  for (const BuiltinRecipe& r : BUILTIN_RECIPES) if (n == r.name) return &r;
+  return nullptr;
+}
+
+int recipeSlotAddr(uint8_t i) { return RECIPE_EEPROM_ADDR + (int)i * (int)sizeof(RecipeSlot); }
+
+bool readRecipeSlot(uint8_t i, RecipeSlot& r) {
+  EEPROM.get(recipeSlotAddr(i), r);
+  if (r.magic != RECIPE_MAGIC) return false;
+  if (r.crc != crc32Bytes(&r, offsetof(RecipeSlot, crc))) return false;
+  r.name[RECIPE_NAME_LEN] = '\0';
+  if (r.rpm < MIN_RPM || r.rpm > MAX_RPM || r.totalTurns == 0) return false;
+  if (r.space_um < 0 || r.space_um > MAX_SPACE_UM || r.chaosPct > 100 || r.tapCount > 3) return false;
+  return true;
+}
+
+int findRecipeSlot(const String& n) {
+  RecipeSlot r;
+  for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+    if (readRecipeSlot(i, r) && n == r.name) return i;
+  }
+  return -1;
+}
+
+// Loading a recipe replaces the whole job, so not while a wind is moving or paused mid-coil.
+bool recipeChangeAllowed(const char* what) {
+  if (machineMoving() || st.state == MachineState::PAUSED_AUTO || st.state == MachineState::TAP_PAUSE) {
+    Serial.print("ERR "); Serial.print(what);
+    Serial.println(" refused while moving or with a wind paused (stop the wind first)");
+    return false;
+  }
+  return true;
+}
+
+void printJobSummary() {
+  Serial.print("  dir="); Serial.print(dirName(cfg.winderCW));
+  Serial.print(" rpm="); Serial.print(cfg.rpm);
+  Serial.print(" turns="); Serial.print(cfg.totalTurns);
+  Serial.print(" space="); Serial.print(umToMm(cfg.space_um), 3);
+  Serial.print(" chaos="); Serial.print(cfg.chaosEnable ? (int)cfg.chaosPct : 0);
+  Serial.print("%/"); Serial.print(cfg.chaosPersistTurns);
+  Serial.print(" taps="); Serial.println(cfg.tapCount);
+}
+
+void markJobEntered() {
+  setupFlags.haveDir = true;
+  setupFlags.haveRPM = true;
+  setupFlags.haveTurns = true;
+  setupFlags.haveSpace = true;
+}
+
+void loadRecipeCommand(const String& name) {
+  if (!recipeChangeAllowed("recipe")) return;
+  if (name.length() == 0) {
+    Serial.println("ERR use: recipe <name>   (recipes lists them)");
+    return;
+  }
+
+  const BuiltinRecipe* b = findBuiltinRecipe(name);
+  if (b) {
+    const WireSize* w = findWire(b->awg);
+    if (!w) { Serial.println("ERR built-in recipe names an unknown wire size"); return; }
+    cfg.winderCW = b->cw;
+    cfg.rpm = b->rpm;
+    cfg.totalTurns = b->turns;
+    cfg.space_um = wireOdUm(*w, b->build);
+    cfg.chaosEnable = DEFAULT_CHAOS_ENABLE;
+    cfg.chaosPct = DEFAULT_CHAOS_PCT;
+    cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
+    cfg.tapCount = 0;
+    for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = 0;
+    markJobEntered();
+    Serial.print("OK recipe "); Serial.print(b->name); Serial.print(" (built-in): "); Serial.println(b->desc);
+    Serial.print("  wire "); Serial.print(b->awg); Serial.print(" AWG ");
+    Serial.print(b->build == WireBuild::HEAVY ? "heavy build" : "single build (plain enamel / poly)");
+    Serial.println("; a starting point, adjust turns to your bobbin and target DCR");
+    printJobSummary();
+    printLayerEstimate();
+    return;
+  }
+
+  int slot = findRecipeSlot(name);
+  if (slot < 0) {
+    Serial.println("ERR no recipe by that name (recipes lists them)");
+    return;
+  }
+  RecipeSlot r;
+  readRecipeSlot((uint8_t)slot, r);
+  cfg.winderCW = r.winderCW != 0;
+  cfg.rpm = r.rpm;
+  cfg.totalTurns = r.totalTurns;
+  cfg.space_um = r.space_um;
+  cfg.chaosEnable = r.chaosEnable != 0;
+  cfg.chaosPct = r.chaosPct;
+  cfg.chaosPersistTurns = r.chaosPersistTurns;
+  cfg.tapCount = r.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = r.tapTargets[i];
+  normalizeTapConfig(false);
+  markJobEntered();
+  Serial.print("OK recipe "); Serial.print(r.name); Serial.println(" (saved)");
+  printJobSummary();
+  printLayerEstimate();
+}
+
+void saveRecipeCommand(const String& name) {
+  if (!recipeChangeAllowed("saverecipe")) return;
+  if (!validRecipeName(name)) {
+    Serial.println("ERR use: saverecipe <name>   (1-15 chars: a-z 0-9 - _)");
+    return;
+  }
+  if (findBuiltinRecipe(name)) {
+    Serial.println("ERR that name is a built-in recipe; pick another (e.g. add your initials)");
+    return;
+  }
+
+  int slot = findRecipeSlot(name);
+  bool replacing = slot >= 0;
+  if (!replacing) {
+    RecipeSlot probe;
+    for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+      if (!readRecipeSlot(i, probe)) { slot = i; break; }
+    }
+  }
+  if (slot < 0) {
+    Serial.println("ERR all recipe slots are in use; delrecipe one first");
+    return;
+  }
+
+  RecipeSlot r;
+  memset(&r, 0, sizeof(r));
+  r.magic = RECIPE_MAGIC;
+  strncpy(r.name, name.c_str(), RECIPE_NAME_LEN);
+  r.winderCW = cfg.winderCW ? 1 : 0;
+  r.chaosEnable = cfg.chaosEnable ? 1 : 0;
+  r.chaosPct = cfg.chaosPct;
+  r.chaosPersistTurns = cfg.chaosPersistTurns;
+  r.rpm = cfg.rpm;
+  r.totalTurns = cfg.totalTurns;
+  r.space_um = cfg.space_um;
+  r.tapCount = cfg.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) r.tapTargets[i] = cfg.tapTargets[i];
+  r.crc = crc32Bytes(&r, offsetof(RecipeSlot, crc));
+
+  if (r.rpm < MIN_RPM || r.rpm > MAX_RPM || r.totalTurns == 0 || r.space_um < 0 || r.space_um > MAX_SPACE_UM) {
+    Serial.println("ERR saverecipe refused: rpm, turns or space out of range");
+    return;
+  }
+
+  EEPROM.put(recipeSlotAddr((uint8_t)slot), r);
+  RecipeSlot check;
+  if (!readRecipeSlot((uint8_t)slot, check) || memcmp(&check, &r, sizeof(r)) != 0) {
+    Serial.println("ERR saverecipe failed: EEPROM read-back did not match");
+    return;
+  }
+  Serial.print("OK recipe "); Serial.print(r.name);
+  Serial.println(replacing ? " updated" : " saved");
+  printJobSummary();
+}
+
+void deleteRecipeCommand(const String& name) {
+  if (machineMoving()) {
+    Serial.println("ERR stop all motion before delrecipe");
+    return;
+  }
+  if (findBuiltinRecipe(name)) {
+    Serial.println("ERR built-in recipes cannot be deleted");
+    return;
+  }
+  int slot = findRecipeSlot(name);
+  if (slot < 0) {
+    Serial.println("ERR no saved recipe by that name");
+    return;
+  }
+  uint32_t blank = 0xFFFFFFFFu;
+  EEPROM.put(recipeSlotAddr((uint8_t)slot), blank);
+  Serial.print("OK recipe "); Serial.print(name); Serial.println(" deleted");
+}
+
+void listRecipes() {
+  Serial.println("=== RECIPES ===");
+  Serial.println("Built-in (rough starting points, adjust to your bobbin and target DCR):");
+  for (const BuiltinRecipe& b : BUILTIN_RECIPES) {
+    const WireSize* w = findWire(b.awg);
+    Serial.print("  "); Serial.print(b.name);
+    Serial.print("  "); Serial.print(b.awg); Serial.print(" AWG ");
+    Serial.print(b.build == WireBuild::HEAVY ? "hf" : "pe");
+    Serial.print(" space="); Serial.print(w ? umToMm(wireOdUm(*w, b.build)) : 0.0f, 3);
+    Serial.print(" turns="); Serial.print(b.turns);
+    Serial.print(" rpm="); Serial.print(b.rpm);
+    Serial.print(" dir="); Serial.print(dirName(b.cw));
+    Serial.print("  - "); Serial.println(b.desc);
+  }
+  Serial.print("Saved ("); Serial.print(RECIPE_SLOTS); Serial.println(" slots):");
+  uint8_t used = 0;
+  RecipeSlot r;
+  for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+    if (!readRecipeSlot(i, r)) continue;
+    used++;
+    Serial.print("  "); Serial.print(r.name);
+    Serial.print("  space="); Serial.print(umToMm(r.space_um), 3);
+    Serial.print(" turns="); Serial.print(r.totalTurns);
+    Serial.print(" rpm="); Serial.print(r.rpm);
+    Serial.print(" dir="); Serial.print(dirName(r.winderCW != 0));
+    Serial.print(" chaos="); Serial.print(r.chaosEnable ? (int)r.chaosPct : 0);
+    Serial.print("%/"); Serial.print(r.chaosPersistTurns);
+    Serial.print(" taps="); Serial.println(r.tapCount);
+  }
+  if (used == 0) Serial.println("  none yet: set up a job, then saverecipe <name>");
+}
+
+void wireCommand(const String& awgTok, const String& buildTok) {
+  uint32_t awg = 0;
+  WireBuild b = WireBuild::SINGLE;
+  const WireSize* w = nullptr;
+  if (!parseUInt(awgTok, awg) || !(w = findWire(awg)) || !parseWireBuild(buildTok, b)) {
+    Serial.println("ERR use: wire <41-44> [pe|poly|sf|hf]   (pe/poly/sf = single build, hf = heavy formvar)");
+    return;
+  }
+  cfg.space_um = wireOdUm(*w, b);
+  setupFlags.haveSpace = true;
+  Serial.print("OK space="); Serial.print(umToMm(cfg.space_um), 3);
+  Serial.print(" (");
+  Serial.print(awg); Serial.print(" AWG ");
+  Serial.print(b == WireBuild::HEAVY ? "heavy" : "single");
+  Serial.print(" build, typical OD; bare copper ");
+  Serial.print(umToMm(w->bareUm), 3);
+  Serial.println(" mm)");
+  printLayerEstimate();
 }
 
 void clearSavedSettings() {
@@ -3284,6 +3613,13 @@ void printHelp() {
   Serial.println("  tensionoff                // disable HX711 reading");
   Serial.println("  tdrop on|off              // enable/disable adaptive tension-drop fault");
   Serial.println();
+  Serial.println("[PICKUP RECIPES]");
+  Serial.println("  recipes                   // list built-in and saved recipes");
+  Serial.println("  recipe <name>             // load dir/rpm/turns/space/chaos/taps (after defcal)");
+  Serial.println("  saverecipe <name>         // store the current job under a name (8 slots)");
+  Serial.println("  delrecipe <name>");
+  Serial.println("  wire <41-44> [pe|hf]      // set space to the wire's typical outside diameter");
+  Serial.println();
   Serial.println("[SAVED SETTINGS (kept through power-off)]");
   Serial.println("  save                      // store window, job settings, driftcomp, tension calibration");
   Serial.println("  saved                     // show what is stored");
@@ -3355,6 +3691,17 @@ void processCommand(String line) {
   if (cmd == "save" || cmd == "saveprofile") { saveSettingsCommand(); return; }
   if (cmd == "saved") { printSavedSettings(); return; }
   if (cmd == "clearsaved") { clearSavedSettings(); return; }
+
+  if (cmd == "recipes") { listRecipes(); return; }
+  if (cmd == "recipe") { loadRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "saverecipe") { saveRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "delrecipe") { deleteRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "wire") {
+    String awgTok = nextToken(lower, pos);
+    String buildTok = nextToken(lower, pos);
+    wireCommand(awgTok, buildTok);
+    return;
+  }
 
   if (cmd == "ploton") {
     tension.plotEnabled = true;
