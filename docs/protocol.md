@@ -11,7 +11,10 @@ ASCII text protocol over USB serial and Serial1, unchanged across the patched fi
 | `reset` | Reset run state; preserves tare |
 | `resetall` | Full reset — re-seeds ISR timing state, restores motion after a dead-motor freeze |
 | `driftcomp <steps> <turns>` | Manually set learned per-reversal traverse drift correction |
-| `saveprofile` | Save current profile/preset/tension calibration to EEPROM |
+| `save` / `saveprofile` | Save window, job settings, driftcomp and tension calibration to EEPROM; loaded at power-up |
+| `saved` | Show the stored settings |
+| `clearsaved` | Forget the stored settings; `defcal` / `reset` use the code constants again |
+| `rezero` | New tension zero, keeping the tare scale |
 
 ## Reporting
 

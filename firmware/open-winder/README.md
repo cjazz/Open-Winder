@@ -8,7 +8,8 @@ Target: Teensy 4.1, built with Arduino IDE + Teensyduino.
 
 - Set `TRAV_LEAD_UM_PER_REV` to your traverse lead screw in microns per revolution. The default is 5000 (5 mm/rev, the reference machine). Lead x 1000 / `TRAV_STEPS_PER_REV` must be a whole number of nanometres; the build stops with a message if it is not.
 - Set `WINDER_STEPS_PER_REV` and `TRAV_STEPS_PER_REV` to match the DM542T DIP switches on each drive (the defaults assume 400 steps/rev: SW5 OFF, SW6 ON, SW7 ON, SW8 ON).
-- The `defcal` window constants (`DEFAULT_PROFILE_*`, `DEFAULT_CAL_OFF*`) came from the reference machine. Run `cal`, set your bounds with `jogt`/`jogb`/`savet`/`saveb`, send `donecal`, then `stat`, and copy `DEF_TOP_INSET_STEPS` / `DEF_BOTTOM_INSET_STEPS` into the sketch.
+- The `defcal` window constants (`DEFAULT_PROFILE_*`, `DEFAULT_CAL_OFF*`) came from the reference machine. Run `cal`, set your bounds with `jogt`/`jogb`/`savet`/`saveb`, send `donecal`, then `save`. The window is stored in EEPROM and `defcal` uses it from then on, so there is nothing to paste into the sketch. (Copying the `stat` values into the constants still works if you prefer.)
+- Calibrate tension once (`zero`, then `tare <grams>`), then `save`. After later power-ups send `rezero` with nothing on the sensor; the tare scale is kept.
 
 ## Running a wind
 
