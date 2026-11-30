@@ -11,7 +11,14 @@ ASCII text protocol over USB serial and Serial1, unchanged across the patched fi
 | `reset` | Reset run state; preserves tare |
 | `resetall` | Full reset — re-seeds ISR timing state, restores motion after a dead-motor freeze |
 | `driftcomp <steps> <turns>` | Manually set learned per-reversal traverse drift correction |
-| `saveprofile` | Save current profile/preset/tension calibration to EEPROM |
+| `save` / `saveprofile` | Save window, job settings, driftcomp and tension calibration to EEPROM; loaded at power-up |
+| `saved` | Show the stored settings |
+| `clearsaved` | Forget the stored settings; `defcal` / `reset` use the code constants again |
+| `rezero` | New tension zero, keeping the tare scale |
+| `recipes` | List built-in and saved pickup recipes |
+| `recipe <name>` | Load a recipe: dir, rpm, turns, space, chaos, taps |
+| `saverecipe <name>` / `delrecipe <name>` | Store the current job as a recipe (8 EEPROM slots) / remove one |
+| `wire <41-44> [pe\|poly\|sf\|hf]` | Set `space` to the wire's typical outside diameter |
 
 ## Reporting
 

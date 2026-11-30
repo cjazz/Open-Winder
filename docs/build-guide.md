@@ -79,26 +79,26 @@ The LRS-350 powers only the two drives; the Teensy and the load cell run from th
 
 ## Teensy 4.1 pin map
 
-Eight Teensy pins carry signals, plus GND and 3.3 V; two more pins are reserved for optional safety inputs that are switched off in the firmware.¹,² Every pin number is a named constant near the top of the sketch (lines 151–165), so moving a wire to another pin is a one-line code change.¹
+Eight Teensy pins carry signals, plus GND and 3.3 V; two more pins are reserved for optional safety inputs that are switched off in the firmware.¹,² Every pin number is a named constant near the top of the sketch (lines 154–168), so moving a wire to another pin is a one-line code change.¹
 
 | Pin | In / out | Connects to (wire ID) | What the signal does | Constant (line) |
 | --- | --- | --- | --- | --- |
-| 2 | Out | Winder DM542T **PUL+** (W1) | One 5 µs HIGH pulse per spindle step. The drive moves on the rising edge | `PIN_WINDER_STEP` (151) |
-| 3 | Out | Winder DM542T **DIR+** (W3) | Spindle direction. HIGH = clockwise | `PIN_WINDER_DIR` (152) |
-| 4 | Out | Traverse DM542T **PUL+** (T1) | One pulse per carriage step | `PIN_TRAV_STEP` (153) |
-| 5 | Out | Traverse DM542T **DIR+** (T3) | Carriage direction. HIGH = toward TOP | `PIN_TRAV_DIR` (154) |
-| 7 | In (pull-up) | BOTTOM limit switch **COM** (L1) | LOW at rest, HIGH when the switch is pressed | `PIN_BOTTOM_LIMIT` (156) |
-| 8 | In (pull-up) | TOP limit switch **COM** (L3) | LOW at rest, HIGH when the switch is pressed | `PIN_TOP_LIMIT` (157) |
-| 30 | In (pull-up) | HX711 **DT** / DOUT (H3) | Data from the amplifier. LOW = a new reading is ready | `PIN_HX711_DT` (164) |
-| 31 | Out | HX711 **SCK** (H4) | Clock pulses that shift the reading out. Idles LOW | `PIN_HX711_SCK` (165) |
-| 33 | In (pull-up), optional | Run-permit switch (O1) | LOW = run allowed. Ignored unless enabled in code | `PIN_RUN_PERMIT` (159) |
-| 34 | In (pull-up), optional | Snag sensor output (O3) | LOW = OK. Ignored unless enabled in code | `PIN_SNAG_FAULT` (160) |
+| 2 | Out | Winder DM542T **PUL+** (W1) | One 5 µs HIGH pulse per spindle step. The drive moves on the rising edge | `PIN_WINDER_STEP` (154) |
+| 3 | Out | Winder DM542T **DIR+** (W3) | Spindle direction. HIGH = clockwise | `PIN_WINDER_DIR` (155) |
+| 4 | Out | Traverse DM542T **PUL+** (T1) | One pulse per carriage step | `PIN_TRAV_STEP` (156) |
+| 5 | Out | Traverse DM542T **DIR+** (T3) | Carriage direction. HIGH = toward TOP | `PIN_TRAV_DIR` (157) |
+| 7 | In (pull-up) | BOTTOM limit switch **COM** (L1) | LOW at rest, HIGH when the switch is pressed | `PIN_BOTTOM_LIMIT` (159) |
+| 8 | In (pull-up) | TOP limit switch **COM** (L3) | LOW at rest, HIGH when the switch is pressed | `PIN_TOP_LIMIT` (160) |
+| 30 | In (pull-up) | HX711 **DT** / DOUT (H3) | Data from the amplifier. LOW = a new reading is ready | `PIN_HX711_DT` (167) |
+| 31 | Out | HX711 **SCK** (H4) | Clock pulses that shift the reading out. Idles LOW | `PIN_HX711_SCK` (168) |
+| 33 | In (pull-up), optional | Run-permit switch (O1) | LOW = run allowed. Ignored unless enabled in code | `PIN_RUN_PERMIT` (162) |
+| 34 | In (pull-up), optional | Snag sensor output (O3) | LOW = OK. Ignored unless enabled in code | `PIN_SNAG_FAULT` (163) |
 | GND | — | Both drives' **PUL−** and **DIR−** (W2, W4, T2, T4); both limit switches' **NC** (L2, L4); HX711 **GND** (H2) | Common return for every signal | — |
 | 3.3V | Out | HX711 **VCC** (and **VDD** if fitted) (H1) | Powers the amplifier and load cell | — |
 
 - That is seven wires to GND. The Teensy 4.1 has several GND pins and any of them works; a small terminal strip as a ground bus keeps it tidy.
 - "Pull-up" means the firmware turns on a weak internal resistor that holds the pin HIGH whenever nothing pulls it LOW, like a spring-loaded door that stays shut until something pushes it.
-- Clockwise and "toward TOP" can be swapped in code without rewiring: `WINDER_DIR_INVERT` and `TRAVERSE_DIR_INVERT` at lines 167–168.¹
+- Clockwise and "toward TOP" can be swapped in code without rewiring: `WINDER_DIR_INVERT` and `TRAVERSE_DIR_INVERT` at lines 170–171.¹
 
 ## Drive and motor wiring
 
@@ -133,11 +133,11 @@ Each dot is a screw terminal. ENA+ and ENA− stay empty, which leaves the drive
 
 **Check the coil pairs before connecting.** On the 23HS45-4204S, black + green are one coil and red + blue the other, matching the maker's drawing (BLK A+, GRN A−, RED B+, BLU B−).³,⁷ The common black/red, blue/green pairing does **not** apply to this motor.³ With a meter, each pair should read about 0.9 Ω and the two pairs should be open to each other.⁷ For a different motor, the two leads that read a few ohms between them are one coil.
 
-**If a motor turns the wrong way,** either swap the two leads of one coil (A+ with A−) with the power off, or flip its invert constant in the code (lines 167–168).¹,⁶
+**If a motor turns the wrong way,** either swap the two leads of one coil (A+ with A−) with the power off, or flip its invert constant in the code (lines 170–171).¹,⁶
 
 **Signal timing and levels**
 
-- The DM542T needs DIR stable at least 5 µs before the step edge, and each pulse at least 2.5 µs HIGH and 2.5 µs LOW.⁶ The firmware sends 5 µs pulses with 5 µs of DIR setup, plus 60 µs of extra DIR settling whenever the traverse reverses (lines 174, 175, 182).¹
+- The DM542T needs DIR stable at least 5 µs before the step edge, and each pulse at least 2.5 µs HIGH and 2.5 µs LOW.⁶ The firmware sends 5 µs pulses with 5 µs of DIR setup, plus 60 µs of extra DIR settling whenever the traverse reverses (lines 177, 178, 185).¹
 - Each input draws 7–16 mA, and the drive accepts up to 200 kHz of pulses.⁶
 - The manual specifies 4–5 V for a HIGH input. The Teensy drives 3.3 V, which works on the reference build but is below spec.²,⁶
 
@@ -149,7 +149,7 @@ Set both drives to 400 steps/rev (SW5 OFF, SW6 ON, SW7 ON, SW8 ON) before power-
 | --- | --- | --- | --- |
 | SW1 / SW2 / SW3 | OFF / OFF / OFF = 4.20 A peak (3.00 A RMS) | OFF / OFF / ON = 2.37 A peak (1.69 A RMS) | Motor current while moving⁶ |
 | SW4 | OFF | OFF | OFF = current drops to half 0.4 s after the last pulse, so a resting motor runs cooler⁶ |
-| SW5 / SW6 / SW7 / SW8 | OFF / ON / ON / ON | OFF / ON / ON / ON | Microstep 2 = 400 steps/rev. Must equal `WINDER_STEPS_PER_REV` (line 212) and `TRAV_STEPS_PER_REV` (line 204)¹,⁶ |
+| SW5 / SW6 / SW7 / SW8 | OFF / ON / ON / ON | OFF / ON / ON / ON | Microstep 2 = 400 steps/rev. Must equal `WINDER_STEPS_PER_REV` (line 215) and `TRAV_STEPS_PER_REV` (line 207)¹,⁶ |
 
 The spindle runs at the motor's full 4.20 A rating, as in the repo's wiring notes.³ The traverse only pushes a light carriage, so a lower current is plenty and keeps that motor cool; 2.37 A is a good starting point. If the traverse loses steps, go one setting higher.
 
@@ -193,16 +193,16 @@ Each switch's COM goes to its Teensy pin and its normally closed (NC) contact go
 **Placement and orientation**
 
 - Mount the switches in the printed Top and Bottom Limit Housings at the two ends of carriage travel.⁴
-- **TOP** is the end the carriage moves toward when the traverse DIR signal is HIGH; **BOTTOM** is the other end.¹,³ On the reference build BOTTOM is the right-hand end and TOP the left (sketch comments at lines 156–157).¹
+- **TOP** is the end the carriage moves toward when the traverse DIR signal is HIGH; **BOTTOM** is the other end.¹,³ On the reference build BOTTOM is the right-hand end and TOP the left (sketch comments at lines 159–160).¹
 - Each switch must trip before the carriage reaches a hard stop. Calibration approaches each switch, backs off 5.5 mm, and creeps back in slowly to record the exact trip point, so leave a little travel past the trip point.¹
 
 **How the firmware uses them**
 
 - Every `cal`, `defcal` and automatic recalibration finds both switches again, so the winding window is always measured from fixed hardware.¹
 - During a wind, reaching either switch forces a reversal and blocks further steps that way. `jogt` and `jogb` stop at the switch.¹
-- A change must hold for 5 ms before the firmware accepts it (`LIMIT_DEBOUNCE_US`, line 177), which filters contact bounce and motor noise.¹
+- A change must hold for 5 ms before the firmware accepts it (`LIMIT_DEBOUNCE_US`, line 180), which filters contact bounce and motor noise.¹
 
-**Bench test.** With nothing moving, send `stat`. `TOP_LIMIT_RAW` and `BOTTOM_LIMIT_RAW` should read 0, and each should change to 1 while you press that switch by hand. If the wrong one changes, swap the two signal wires, or swap the pin numbers on lines 156–157.
+**Bench test.** With nothing moving, send `stat`. `TOP_LIMIT_RAW` and `BOTTOM_LIMIT_RAW` should read 0, and each should change to 1 while you press that switch by hand. If the wrong one changes, swap the two signal wires, or swap the pin numbers on lines 159–160.
 
 ## Tension sensor: HX711 and load cell
 
@@ -236,8 +236,8 @@ Here F is the force on the cell and T is the wire tension. At θ = 30°, sin θ 
 - The cell is rated 1.0 mV of output per volt of excitation, with 5 V recommended.⁹ At 3.3 V the full-scale signal is about 3.3 mV instead of 5 mV; calibration absorbs the difference.
 - Signal polarity does not matter. The `tare` step works out the sign from the reference mass, so wire tension reads positive either way.²
 - The firmware selects channel A at gain 128 and reads the board whenever it signals a new value. How often that happens is set by the board's RATE pin, not by the code.¹,²
-- Calibration (`zero`, then `tare <grams>`) is not saved through a power cycle; redo it after each power-up.¹
-- **Tension-drop fault.** Once the reading has reached 8 g, the firmware tracks a slowly moving baseline. If tension stays at or below 55 % of that baseline for 20 turns, it stops the wind with `FAULT_TENSION`, which usually means a broken wire or a stalled spindle (lines 195–198).¹
+- Calibration (`zero`, then `tare <grams>`) is kept through a power cycle once you send `save`. After later power-ups, send `rezero` with nothing on the sensor to refresh the zero; the tare scale is kept.
+- **Tension-drop fault.** Once the reading has reached 8 g, the firmware tracks a slowly moving baseline. If tension stays at or below 55 % of that baseline for 20 turns, it stops the wind with `FAULT_TENSION`, which usually means a broken wire or a stalled spindle (lines 198–201).¹
 
 ## Optional hardware
 
@@ -252,7 +252,7 @@ A switch that must be closed for the machine to run, for example a lid or guard 
 | O1 | Teensy pin 33 | Run-permit switch, contact 1 | Closed = run allowed |
 | O2 | Run-permit switch, contact 2 | Teensy GND | Opening it stops everything with `FAULT_FAILSAFE` |
 
-Turn it on by setting `#define HAS_RUN_PERMIT 1` (line 132).¹
+Turn it on by setting `#define HAS_RUN_PERMIT 1` (line 135).¹
 
 ### Snag sensor (pin 34)
 
@@ -263,13 +263,13 @@ Any sensor whose output is LOW while the wire path is clear and goes HIGH on a s
 | O3 | Teensy pin 34 | Snag sensor output | HIGH stops the machine with `FAULT_SNAG` |
 | O4 | Snag sensor GND / return | Teensy GND |  |
 
-Turn it on by setting `#define HAS_SNAG_FAULT 1` (line 133). A comment in the code suggests pin 32 as an alternative.¹
+Turn it on by setting `#define HAS_SNAG_FAULT 1` (line 136). A comment in the code suggests pin 32 as an alternative.¹
 
 **Leave both flags at 0 unless the hardware is connected.** An unwired input with its flag at 1 reads HIGH, and the machine sits in a fault from power-up.¹
 
 ### Hardware watchdog
 
-`#define USE_WATCHDOG 1` (line 141) makes the Teensy reboot itself if the main loop ever freezes for more than 10 seconds, which stops all step pulses. It needs no extra parts and is off by default.¹
+`#define USE_WATCHDOG 1` (line 144) makes the Teensy reboot itself if the main loop ever freezes for more than 10 seconds, which stops all step pulses. It needs no extra parts and is off by default.¹
 
 ## Firmware setup
 
@@ -287,16 +287,16 @@ The firmware is one Arduino sketch, `firmware/open-winder/open_winder_public.ino
 
 | Constant | Line | Default | Set it to |
 | --- | --- | --- | --- |
-| `TRAV_LEAD_UM_PER_REV` | 205 | 5000 (5 mm) | Your lead screw's travel per turn, in µm |
-| `TRAV_STEPS_PER_REV` | 204 | 400 | The traverse drive's DIP setting |
-| `WINDER_STEPS_PER_REV` | 212 | 400 | The spindle drive's DIP setting |
-| `PIN_...` constants | 151–165 | As in the pin map | Only if you wired to different pins |
-| `WINDER_DIR_INVERT`, `TRAVERSE_DIR_INVERT` | 167–168 | `false` | `true` if that axis turns the wrong way |
-| `HAS_RUN_PERMIT`, `HAS_SNAG_FAULT` | 132–133 | 0 | 1 only if that input is wired |
-| `USE_WATCHDOG` | 141 | 0 | 1 to enable the hardware watchdog |
-| `AUTO_RECAL_INTERVAL_TURNS` | 244 | 2000 | Turns between automatic recalibrations |
-| `DEFAULT_RPM` | 229 | 500 | Spindle speed loaded by `defcal` and `reset` |
-| `DEFAULT_PROFILE_...`, `DEFAULT_CAL_OFF...` | 256–263 | Reference machine's window | Your values after the first calibration (see Calibration) |
+| `TRAV_LEAD_UM_PER_REV` | 208 | 5000 (5 mm) | Your lead screw's travel per turn, in µm |
+| `TRAV_STEPS_PER_REV` | 207 | 400 | The traverse drive's DIP setting |
+| `WINDER_STEPS_PER_REV` | 215 | 400 | The spindle drive's DIP setting |
+| `PIN_...` constants | 154–168 | As in the pin map | Only if you wired to different pins |
+| `WINDER_DIR_INVERT`, `TRAVERSE_DIR_INVERT` | 170–171 | `false` | `true` if that axis turns the wrong way |
+| `HAS_RUN_PERMIT`, `HAS_SNAG_FAULT` | 135–136 | 0 | 1 only if that input is wired |
+| `USE_WATCHDOG` | 144 | 0 | 1 to enable the hardware watchdog |
+| `AUTO_RECAL_INTERVAL_TURNS` | 247 | 2000 | Turns between automatic recalibrations |
+| `DEFAULT_RPM` | 232 | 500 | Spindle speed loaded by `defcal` and `reset` |
+| `DEFAULT_PROFILE_...`, `DEFAULT_CAL_OFF...` | 259–266 | Reference machine's window | Your values after the first calibration (see Calibration) |
 
 The traverse lead and steps/rev must divide into a whole number of nanometres per step, or the build stops with a message that names the problem.¹ With the defaults, one traverse step is 5 mm ÷ 400 = 12.5 µm.¹¹
 
@@ -307,15 +307,15 @@ Work through these in order, with no wire on the machine; each one isolates a si
 1. **Power off.** Confirm both drives' DIP switches, the supply's 115/230 V selector, and every wire against the tables above. Meter each motor coil pair (about 0.9 Ω) and check the pairs are open to each other.⁷
 2. **USB only, mains off.** Upload the firmware. The Serial Monitor shows the ready banner and the command list.¹
 3. **Switches.** Send `stat`. `TOP_LIMIT_RAW` and `BOTTOM_LIMIT_RAW` read 0, and change to 1 while you press each switch by hand.¹
-4. **Mains on, spindle direction.** Move the carriage away from both ends by hand, switch on the supply, and send `spin 60 cw`. The spindle should turn slowly clockwise. Send `stop`. If it turns the other way, set `WINDER_DIR_INVERT = true` (line 167) or swap A+ and A− with the power off.¹
-5. **Traverse direction.** Send `dir cw`, `rpm 500`, `turns 1000`, `space 1.0`, then `cal`. The carriage must head toward the BOTTOM switch first. If it heads for TOP, the firmware stops itself with `ERR calibration aborted: TOP switch triggered while seeking BOTTOM fast`; set `TRAVERSE_DIR_INVERT = true` (line 168).¹
+4. **Mains on, spindle direction.** Move the carriage away from both ends by hand, switch on the supply, and send `spin 60 cw`. The spindle should turn slowly clockwise. Send `stop`. If it turns the other way, set `WINDER_DIR_INVERT = true` (line 170) or swap A+ and A− with the power off.¹
+5. **Traverse direction.** Send `dir cw`, `rpm 500`, `turns 1000`, `space 1.0`, then `cal`. The carriage must head toward the BOTTOM switch first. If it heads for TOP, the firmware stops itself with `ERR calibration aborted: TOP switch triggered while seeking BOTTOM fast`; set `TRAVERSE_DIR_INVERT = true` (line 171).¹
 6. **Distance.** When `cal` reports `OK hard limits found`, send `nudget 10` and measure how far the carriage moved. It should be 10.0 mm. Anything else means the lead screw constant or the traverse steps/rev does not match your hardware.¹
 7. **Load cell.** Send `tension`. `HX711_READY_SEEN` should be 1, and `RAW` should change when you press lightly on the cell.¹
 8. **Finish calibrating** (next section), then send `turns 20` and `start` with no wire fitted. The spindle should make exactly 20 turns and stop. If it makes 5 turns instead, the drive is set to 1600 steps/rev while the code expects 400; any other count means the drive setting does not match `WINDER_STEPS_PER_REV`.
 
 ## Calibration
 
-`defcal` rebuilds the winding window from numbers stored at lines 256–263, and those shipped numbers come from the reference machine; to fit your machine and bobbin, run one manual `cal`, read the values `stat` prints, and paste them in.¹,¹⁰
+`defcal` rebuilds the winding window from numbers stored at lines 259–266, and those shipped numbers come from the reference machine; to fit your machine and bobbin, run one manual `cal` and send `save`, which stores your window in EEPROM for `defcal` to use from then on (or read the values `stat` prints and paste them in).¹,¹⁰
 
 ### How the window is built
 
@@ -342,28 +342,36 @@ Positions are counted in traverse steps (12.5 µm each with the defaults). A lar
 5. Do the same at the bottom flange with `jogb` / `nudgeb`, then `saveb`.
 6. Send `donecal`, then `stat`, and copy the block headed `=== DEFCAL REBUILD DATA ===`.
 
-### Where each value goes in the sketch
+### Save them
+
+7. Send `save`. The reply confirms the window, job settings and (if calibrated) tension were stored. From now on `defcal` uses your window and settings, at every power-up, and its reply ends `(source=saved)`. Send `saved` to see what is stored, or `clearsaved` to go back to the values in the code.
+
+A saved window is skipped at power-up if you later change the lead screw or `TRAV_STEPS_PER_REV`; recalibrate and `save` again.
+
+### Or paste them into the sketch
+
+This is the original way, and still works. Values in the sketch are used only when nothing is saved.
 
 | `stat` prints | Paste into | Line |
 | --- | --- | --- |
-| `DEF_TOP_INSET_STEPS` | `DEFAULT_PROFILE_TOP_INSET_STEPS` | 256 |
-| `DEF_BOTTOM_INSET_STEPS` | `DEFAULT_PROFILE_BOTTOM_INSET_STEPS` | 257 |
-| `DEF_OFFTOP_UM` | `DEFAULT_CAL_OFFTOP_UM` | 258 |
-| `DEF_OFFBOTTOM_UM` | `DEFAULT_CAL_OFFBOTTOM_UM` | 259 |
-| `DEF_SOFTDIST_UM` | `DEFAULT_PROFILE_SOFTDIST_UM` | 260 |
-| `DEF_SOFTPCT` | `DEFAULT_PROFILE_SOFTPCT` | 261 |
-| `DEF_CHAOS_ENABLE` (1 = `true`) | `DEFAULT_PROFILE_CHAOS_ENABLE` | 262 |
-| `DEF_CHAOS_PCT` | `DEFAULT_PROFILE_CHAOS_PCT` (or `DEFAULT_CHAOS_PCT`, which it copies) | 263 (239) |
-| `DEF_CHAOS_PERSIST_TURNS` | `DEFAULT_CHAOS_PERSIST_TURNS` | 241 |
-| `DEF_RAMP_RPM_PER_SEC` | `DEFAULT_RAMP` | 231 |
+| `DEF_TOP_INSET_STEPS` | `DEFAULT_PROFILE_TOP_INSET_STEPS` | 259 |
+| `DEF_BOTTOM_INSET_STEPS` | `DEFAULT_PROFILE_BOTTOM_INSET_STEPS` | 260 |
+| `DEF_OFFTOP_UM` | `DEFAULT_CAL_OFFTOP_UM` | 261 |
+| `DEF_OFFBOTTOM_UM` | `DEFAULT_CAL_OFFBOTTOM_UM` | 262 |
+| `DEF_SOFTDIST_UM` | `DEFAULT_PROFILE_SOFTDIST_UM` | 263 |
+| `DEF_SOFTPCT` | `DEFAULT_PROFILE_SOFTPCT` | 264 |
+| `DEF_CHAOS_ENABLE` (1 = `true`) | `DEFAULT_PROFILE_CHAOS_ENABLE` | 265 |
+| `DEF_CHAOS_PCT` | `DEFAULT_PROFILE_CHAOS_PCT` (or `DEFAULT_CHAOS_PCT`, which it copies) | 266 (242) |
+| `DEF_CHAOS_PERSIST_TURNS` | `DEFAULT_CHAOS_PERSIST_TURNS` | 244 |
+| `DEF_RAMP_RPM_PER_SEC` | `DEFAULT_RAMP` | 234 |
 
 Do not paste the `DEF_HARD_*`, `DEF_SOFT_*` or `DEF_ACTIVE_*` numbers. They are positions counted from wherever the carriage sat at power-up, so they change every session.
 
 ```cpp
-// line 244 - automatic recalibration interval, in turns
+// line 247 - automatic recalibration interval, in turns
 static constexpr uint32_t AUTO_RECAL_INTERVAL_TURNS = 2000;
 
-// lines 256-263 - the window defcal rebuilds (shipped values are the reference machine's)
+// lines 259-266 - the window defcal rebuilds (shipped values are the reference machine's)
 static constexpr int32_t DEFAULT_PROFILE_TOP_INSET_STEPS    = 1621;   // <- DEF_TOP_INSET_STEPS
 static constexpr int32_t DEFAULT_PROFILE_BOTTOM_INSET_STEPS = 214;    // <- DEF_BOTTOM_INSET_STEPS
 static constexpr int32_t DEFAULT_CAL_OFFTOP_UM              = 4063;   // <- DEF_OFFTOP_UM
@@ -378,7 +386,7 @@ After re-uploading, send `defcal`. Its reply prints a `CALPROFILE_V2,...` line b
 
 **Small corrections.** If `defcal` always lands a fixed distance off, change the inset instead of typing an offset every time: steps = mm ÷ 0.0125. A window that stops 0.7 mm short of the top flange needs the top inset reduced by 56 steps, because a smaller inset raises the top. Re-capture the insets whenever you change the lead screw or `TRAV_STEPS_PER_REV`, since that changes what one step is.
 
-### Automatic recalibration (line 244)
+### Automatic recalibration (line 247)
 
 Every `AUTO_RECAL_INTERVAL_TURNS` turns (2,000 by default) the machine recalibrates mid-wind with the wire still attached:¹
 
@@ -386,9 +394,9 @@ Every `AUTO_RECAL_INTERVAL_TURNS` turns (2,000 by default) the machine recalibra
 2. The carriage re-finds both switches and rebuilds the window from the same insets.
 3. It prints a `RECAL_DRIFT` line, returns to the same relative spot in the window, and ramps the spindle back up.
 
-To change the interval, edit line 244 and re-upload. To effectively turn it off, set it higher than any coil you wind (for example 1000000); never set it to 0, which would recalibrate every turn.
+To change the interval, edit line 247 and re-upload. To effectively turn it off, set it higher than any coil you wind (for example 1000000); never set it to 0, which would recalibrate every turn.
 
-### Drift compensation (lines 339–340)
+### Drift compensation (lines 342–343)
 
 `RECAL_DRIFT` reports how far the carriage's position count wandered from the switches since the last calibration, then suggests a correction:¹
 
@@ -397,10 +405,10 @@ RECAL_DRIFT correction_bottom_steps=<b> correction_top_steps=<t> avg_steps=<a> a
 RECAL_DRIFT suggestion: driftcomp <a> <n>
 ```
 
-The bottom and top corrections should agree; if they do not, look for a loose switch or slipping coupler rather than counting drift. Typing the suggested `driftcomp` applies the correction until power-off. To keep it, set the defaults in the `Config` struct:
+The bottom and top corrections should agree; if they do not, look for a loose switch or slipping coupler rather than counting drift. Typing the suggested `driftcomp` applies the correction until power-off; send `save` to keep it. Or set the defaults in the `Config` struct:
 
 ```cpp
-// lines 339-340
+// lines 342-343
 int32_t  driftCompSteps = 0;   // <- <a> from the suggestion
 uint32_t driftCompTurns = 0;   // <- <n> from the suggestion
 ```
@@ -476,6 +484,43 @@ At a tap the spindle brakes early so it stops on the exact count, and the state 
 | `clearcalprofile` | Any | Clears the in-memory profile; `defcal` reloads it from the code |
 | `importcal`, `applycalprofile` | — | Disabled; reply `ERR` |
 
+### Pickup recipes
+
+| Command | What it does |
+| --- | --- |
+| `recipes` | Lists the built-in recipes and the ones you saved |
+| `recipe <name>` | Loads `dir`, `rpm`, `turns`, `space`, chaos and taps, and marks the required settings entered. Refused while moving or with a wind paused |
+| `saverecipe <name>` | Stores the current job under a name (1–15 characters: a–z, 0–9, `-`, `_`). 8 slots; saving an existing name replaces it |
+| `delrecipe <name>` | Removes a saved recipe |
+| `wire <41–44> [pe\|poly\|sf\|hf]` | Sets `space` to the wire's typical outside diameter. `pe`, `poly` and `sf` are single build (the default); `hf` is heavy formvar. With a valid window it also prints turns per layer |
+
+**Built-in recipes.** All use 42 AWG single build (`space 0.071`) at 400 rpm with the default chaos. The turn counts are rough starting points, not factory specs. Bobbins differ, so adjust turns to hit your target DC resistance, then `saverecipe` your version.
+
+| Name | Turns | Dir | For |
+| --- | --- | --- | --- |
+| `pbass` | 10,000 | cw | One half of a P-bass split coil |
+| `pbass-rw` | 10,000 | ccw | The other, reverse-wound half |
+| `jbass-neck` | 8,000 | cw | J-bass neck pickup |
+| `jbass-bridge` | 8,500 | cw | J-bass bridge pickup; a few more turns than the neck to balance output. For a reverse-wound bridge, send `dir ccw` after loading |
+
+**Wire sizes used by `wire`** (typical outside diameter in mm; spools vary by a few µm):
+
+| AWG | Bare copper | Single build (`pe`, `poly`, `sf`) | Heavy build (`hf`) |
+| --- | --- | --- | --- |
+| 41 | 0.071 | 0.079 | 0.086 |
+| 42 | 0.064 | 0.071 | 0.076 |
+| 43 | 0.056 | 0.064 | 0.069 |
+| 44 | 0.051 | 0.056 | 0.061 |
+
+### Saved settings
+
+| Command | What it does |
+| --- | --- |
+| `save` (or `saveprofile`) | Stores the current window (needs a valid `cal`/`defcal`), `dir`, `rpm`, `turns`, `space`, taps, `driftcomp` and the tension calibration in EEPROM. Loaded automatically at power-up. Refused while anything moves |
+| `saved` | Shows what is stored |
+| `clearsaved` | Forgets it; `defcal` and `reset` go back to the code constants |
+| `rezero` | New tension zero with nothing on the sensor, keeping the tare scale |
+
 ### Tension
 
 | Command | What it does |
@@ -516,6 +561,18 @@ start           -> OK moving to bottom start position, then OK auto run started
 - Enter `rpm` and `space` after `defcal`, which resets them to 500 and 1.000.
 - A `STATUS` line prints every second during the wind. Automatic recalibration runs at 2,000, 4,000 and 6,000 turns and resumes on its own.
 - The spindle brakes early so it stops exactly on 8,000. The reply is `OK auto stopped` and the state becomes `TERMINATED`.
+
+### Wind from a recipe
+
+```text
+defcal              -> OK profile calibration complete, state=READY
+recipe jbass-neck   -> OK recipe jbass-neck (built-in) ... turns per layer
+turns 7800          (optional tweak)
+saverecipe jb-neck  (optional: keep your version)
+start
+```
+
+Load the recipe after `defcal`, because `defcal` reloads `rpm`, `space` and the chaos settings.
 
 ### Wind with taps
 
@@ -558,7 +615,7 @@ Most first-build problems are a line ending, a swapped direction or a DIP switch
 
 ### The `STATUS` line
 
-Printed once a second during a wind (`STATUS_INTERVAL_MS`, line 176).¹
+Printed once a second during a wind (`STATUS_INTERVAL_MS`, line 179).¹
 
 | Field | Meaning |
 | --- | --- |
@@ -599,11 +656,11 @@ A fault prints a `FAULTSNAP` line with the turn count, carriage position, speeds
 | No reply to any command | Serial Monitor line ending set to "No line ending" | Set "Newline" |
 | `ERR missing required setup` | One of `dir`, `rpm`, `turns`, `space` not entered since power-up | Enter them, or run `defcal` |
 | `ERR calibration required` | No valid window | `cal` or `defcal` |
-| `ERR calibration aborted: TOP switch triggered while seeking BOTTOM ...` | Traverse runs backwards, or the switches are on swapped pins | Press each switch with `stat` to see which; then flip `TRAVERSE_DIR_INVERT` (line 168) or swap lines 156–157 |
+| `ERR calibration aborted: TOP switch triggered while seeking BOTTOM ...` | Traverse runs backwards, or the switches are on swapped pins | Press each switch with `stat` to see which; then flip `TRAVERSE_DIR_INVERT` (line 171) or swap lines 159–160 |
 | Carriage moves the wrong distance (`nudget 10` is not 10 mm) | `TRAV_LEAD_UM_PER_REV` or `TRAV_STEPS_PER_REV` does not match the hardware | Lines 204–205 and the traverse DIP switches |
-| Turn count or speed off by a factor | Spindle drive's steps/rev does not match `WINDER_STEPS_PER_REV` | DIP SW5–SW8, or line 212 |
+| Turn count or speed off by a factor | Spindle drive's steps/rev does not match `WINDER_STEPS_PER_REV` | DIP SW5–SW8, or line 215 |
 | A motor hums or jitters but does not turn | One coil pair is split across A and B | Re-check pairs with a meter |
-| `defcal` window off by the same amount every time | Shipped insets are from the reference machine | Capture and paste your own (Calibration) |
+| `defcal` window off by the same amount every time | Shipped insets are from the reference machine | Capture your own and `save` them (Calibration) |
 | Top of a manual window lower than you saved | `reset` or `defcal` left `offtop` at 4.063 mm | `offreset` before `cal` |
 | Window creeps toward TOP over a long wind | Known traverse drift, 1–2 mm per \~2,000 turns¹² | Automatic recalibration re-anchors it; `driftcomp` |
 | Spindle skips or stalls at high rpm | Step timing limits in this firmware¹² | Stay at 500 rpm or below; gentler `ramp` |

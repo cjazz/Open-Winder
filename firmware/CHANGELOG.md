@@ -1,5 +1,22 @@
 # Firmware Changelog
 
+## Pickup recipes -- 2026-11-29 (unreleased, on top of saved settings)
+- `recipe <name>` loads a job preset (dir, rpm, turns, space, chaos, taps) and marks the four required settings entered. Built-ins: `pbass`, `pbass-rw`, `jbass-neck`, `jbass-bridge` (42 AWG single build, 400 rpm). Their turn counts are rough starting points, not factory specs.
+- `saverecipe <name>` stores the current job in one of 8 EEPROM slots; `delrecipe <name>` removes one; `recipes` lists built-in and saved recipes.
+- `wire <41-44> [pe|poly|sf|hf]` sets `space` to the wire's typical outside diameter and, with a valid window, prints turns per layer and the layer count.
+- Recipe changes are refused while moving or with a wind paused. Each slot has its own magic number, CRC-32 and range checks.
+- Compiles clean for Teensy 4.1 (Teensy core 1.62.0, all warnings on). Not yet confirmed on the machine.
+
+## Saved settings -- 2026-11-29 (unreleased, on top of public r2)
+- New `save` command (alias `saveprofile`) writes the winding window (insets, offsets, soft zone, chaos, ramp), the job settings (dir, rpm, turns, space, taps), `driftcomp` and the tension calibration (zero + tare scale) to the Teensy 4.1 EEPROM. They load automatically at power-up.
+- `defcal` and `reset` use the saved window and settings when present instead of the code constants; their reply ends `(source=saved)` or `(source=code defaults)`.
+- `saved` shows what is stored; `clearsaved` forgets it (back to the code constants).
+- `rezero` takes a new unloaded tension zero but keeps the tare scale, so the reference mass does not have to be re-hung after a power cycle.
+- The record has a version, size, CRC-32 and range checks; a bad record is ignored with a message. A saved window is skipped if the traverse step size (lead screw / DIP setting) has changed since it was saved.
+- Saving and clearing are refused while anything moves (flash writes can stall step generation).
+- Required settings are still required: power-up loads the values but a manual `cal` still wants `dir` / `rpm` / `turns` / `space` entered; `defcal` marks them entered as before.
+- Compiles clean for Teensy 4.1 (arduino-cli 1.6.0, Teensy core 1.62.0, all warnings on). Not yet confirmed on the machine.
+
 ## Public release r2 -- 2026-10-11 (traverse lead screw 5 mm/rev)
 - `TRAV_LEAD_UM_PER_REV` 4000 -> 5000. The reference machine's traverse lead screw is 5 mm/rev; the 4 mm value was an error, so every traverse distance typed in mm moved the carriage 1.25x what it said (`space 1.0` actually wound at 1.25 mm/turn).
 - The traverse drive stays at 400 steps/rev, so no DIP switch change. One step is now 12.5 um. Step <-> distance math runs in nanometres (`TRAV_STEP_NM`), so a lead and steps/rev pair that is not a whole micron per step now builds. The whole-micron `static_assert` became a whole-nanometre one.

@@ -120,7 +120,10 @@
 
 #include <Arduino.h>
 #include <Entropy.h>
+#include <EEPROM.h>
 #include <limits.h>
+#include <stddef.h>
+#include <string.h>
 
 // -----------------------------------------------------------------------------
 // Optional safety inputs
@@ -441,7 +444,117 @@ struct CalProfile {
   uint8_t softPct = DEFAULT_SOFTPCT;
   bool chaosEnable = DEFAULT_CHAOS_ENABLE;
   uint8_t chaosPct = DEFAULT_CHAOS_PCT;
+  uint16_t chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
+  uint32_t rampRPMperSec = DEFAULT_RAMP;
 };
+
+// Settings kept in EEPROM (Teensy 4.1 flash emulation) across power cycles.
+// Written only by the save command; read once at power-up. Plain data, no default
+// member initialisers: every record is memset to 0 before it is filled so the
+// padding bytes are deterministic and the CRC is stable.
+struct SavedWindow {
+  int32_t  topInsetSteps;
+  int32_t  bottomInsetSteps;
+  int32_t  offTop_um;
+  int32_t  offBottom_um;
+  int32_t  softDist_um;
+  uint8_t  softPct;
+  uint8_t  chaosEnable;
+  uint8_t  chaosPct;
+  uint16_t chaosPersistTurns;
+  uint32_t rampRPMperSec;
+};
+
+struct SavedJob {
+  uint8_t  winderCW;
+  uint32_t rpm;
+  uint32_t totalTurns;
+  int32_t  space_um;
+  uint8_t  tapCount;
+  uint32_t tapTargets[3];
+  int32_t  driftCompSteps;
+  uint32_t driftCompTurns;
+};
+
+struct SavedTension {
+  int32_t zero;
+  int32_t calRaw;
+  float   refGrams;
+  float   countsPerGram;
+};
+
+struct SavedSettings {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t size;
+  int32_t  travStepNm;     // window insets are in traverse steps; only valid for this step size
+  uint8_t  windowValid;
+  uint8_t  tensionValid;
+  SavedWindow  window;
+  SavedJob     job;
+  SavedTension tension;
+  uint32_t crc;            // CRC-32 of every byte before this field
+};
+
+static constexpr uint32_t SAVED_MAGIC        = 0x3153574Fu;  // "OWS1"
+static constexpr uint16_t SAVED_VERSION      = 1;
+static constexpr int      SAVED_EEPROM_ADDR  = 0;
+static_assert(sizeof(SavedSettings) <= 1024, "SavedSettings must fit comfortably in the Teensy 4.1 EEPROM (4284 bytes)");
+
+// -----------------------------------------------------------------------------
+// Pickup recipes: named job presets (dir / rpm / turns / space / chaos / taps).
+// Built-ins are rough STARTING POINTS for common bass pickups, not factory specs:
+// adjust turns to your bobbin, wire and target DC resistance, then saverecipe.
+// -----------------------------------------------------------------------------
+enum class WireBuild : uint8_t { SINGLE = 0, HEAVY = 1 };  // single = plain enamel / poly / single formvar
+
+// Typical nominal magnet-wire outside diameters, in micrometres (NEMA MW1000 style
+// tables; real spools vary a few um, so measure yours if pitch matters).
+struct WireSize { uint8_t awg; uint16_t bareUm; uint16_t singleUm; uint16_t heavyUm; };
+static constexpr WireSize WIRE_TABLE[] = {
+  {41, 71, 79, 86},
+  {42, 64, 71, 76},
+  {43, 56, 64, 69},
+  {44, 51, 56, 61},
+};
+
+struct BuiltinRecipe {
+  const char* name;
+  const char* desc;
+  uint8_t   awg;
+  WireBuild build;
+  uint32_t  turns;
+  uint32_t  rpm;
+  bool      cw;
+};
+static constexpr BuiltinRecipe BUILTIN_RECIPES[] = {
+  {"pbass",        "P-bass split coil, one half (wind the other with pbass-rw)", 42, WireBuild::SINGLE, 10000, 400, true},
+  {"pbass-rw",     "P-bass split coil, reverse-wound half",                      42, WireBuild::SINGLE, 10000, 400, false},
+  {"jbass-neck",   "J-bass neck single coil",                                     42, WireBuild::SINGLE,  8000, 400, true},
+  {"jbass-bridge", "J-bass bridge single coil (a few more turns than the neck)",  42, WireBuild::SINGLE,  8500, 400, true},
+};
+
+static constexpr uint8_t RECIPE_NAME_LEN = 15;
+struct RecipeSlot {
+  uint32_t magic;
+  char     name[RECIPE_NAME_LEN + 1];
+  uint8_t  winderCW;
+  uint8_t  chaosEnable;
+  uint8_t  chaosPct;
+  uint8_t  tapCount;
+  uint16_t chaosPersistTurns;
+  uint32_t rpm;
+  uint32_t totalTurns;
+  int32_t  space_um;
+  uint32_t tapTargets[3];
+  uint32_t crc;            // CRC-32 of every byte before this field
+};
+
+static constexpr uint32_t RECIPE_MAGIC       = 0x3152574Fu;  // "OWR1"
+static constexpr int      RECIPE_EEPROM_ADDR = 1024;
+static constexpr uint8_t  RECIPE_SLOTS       = 8;
+static_assert(SAVED_EEPROM_ADDR + (int)sizeof(SavedSettings) <= RECIPE_EEPROM_ADDR, "recipes overlap saved settings");
+static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= E2END + 1, "recipe slots do not fit in EEPROM");
 
 struct ChaosEntropyInfo {
   uint32_t seedMicros = 0;
@@ -506,6 +619,8 @@ RuntimeData rt;
 LiveStatus st;
 RecalSnapshot recalSnap;
 CalProfile calProfile;
+SavedSettings saved;        // copy of the EEPROM record; meaningful only when savedValid
+bool savedValid = false;
 ChaosEntropyInfo chaosEntropy;
 TensionData tension;
 
@@ -1142,6 +1257,34 @@ void tensionTareKnownMass(float grams, uint16_t samples) {
   Serial.println(samples);
 }
 
+// New unloaded zero that KEEPS the tare scale, e.g. at the start of a session after the
+// saved calibration was loaded (the HX711 offset drifts with temperature and power-up).
+void tensionRezeroKeepScale(uint16_t samples) {
+  if (!tension.calibrated) {
+    Serial.println("ERR rezero needs a tension calibration: use zero, then tare <grams>");
+    return;
+  }
+  long avg = 0;
+  if (!tensionReadAverage(avg, samples, 3000UL)) {
+    Serial.println("ERR tension rezero failed: HX711 not ready");
+    return;
+  }
+  long shift = avg - tension.zero;
+  tension.zero = avg;
+  tension.calRaw += shift;
+  tension.raw = avg;
+  tension.force = 0;
+  tensionResetWindow();
+  resetTensionDropFaultMonitor();
+  Serial.print("OK tension rezero raw=");
+  Serial.print(tension.zero);
+  Serial.print(" shift=");
+  Serial.print(shift);
+  Serial.print(" (scale kept, counts_per_g=");
+  Serial.print(tension.countsPerGram, 6);
+  Serial.println(")");
+}
+
 void updateTension() {
   if (!tension.enabled) return;
 
@@ -1315,19 +1458,26 @@ void updateTensionDropFaultMonitorOnTurn() {
 // -----------------------------------------------------------------------------
 // Calibration profile
 // -----------------------------------------------------------------------------
+bool savedWindowAvailable() { return savedValid && saved.windowValid; }
+
+// Loaded by defcal and reset. Saved values (the save command) win over the
+// code constants; clearsaved goes back to the constants.
 void applyStandardDefaults() {
-  cfg.rpm = 500;
-  cfg.rampRPMperSec = DEFAULT_RAMP;
-  cfg.space_um = DEFAULT_SPACE_UM;        // 1.000 mm
-  cfg.softDist_um = DEFAULT_SOFTDIST_UM;  // 0.500 mm
-  cfg.softPct = DEFAULT_SOFTPCT;
+  const bool w = savedWindowAvailable();
 
-  cfg.chaosEnable = DEFAULT_CHAOS_ENABLE;
-  cfg.chaosPct = DEFAULT_CHAOS_PCT;
-  cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
+  cfg.rpm      = savedValid ? saved.job.rpm      : DEFAULT_RPM;
+  cfg.space_um = savedValid ? saved.job.space_um : DEFAULT_SPACE_UM;  // 1.000 mm default
 
-  cfg.offTop_um = DEFAULT_CAL_OFFTOP_UM;
-  cfg.offBottom_um = DEFAULT_CAL_OFFBOTTOM_UM;
+  cfg.rampRPMperSec = w ? saved.window.rampRPMperSec : DEFAULT_RAMP;
+  cfg.softDist_um   = w ? saved.window.softDist_um   : DEFAULT_SOFTDIST_UM;  // 0.500 mm default
+  cfg.softPct       = w ? saved.window.softPct       : DEFAULT_SOFTPCT;
+
+  cfg.chaosEnable       = w ? (saved.window.chaosEnable != 0) : DEFAULT_CHAOS_ENABLE;
+  cfg.chaosPct          = w ? saved.window.chaosPct           : DEFAULT_CHAOS_PCT;
+  cfg.chaosPersistTurns = w ? saved.window.chaosPersistTurns  : DEFAULT_CHAOS_PERSIST_TURNS;
+
+  cfg.offTop_um    = w ? saved.window.offTop_um    : DEFAULT_CAL_OFFTOP_UM;
+  cfg.offBottom_um = w ? saved.window.offBottom_um : DEFAULT_CAL_OFFBOTTOM_UM;
 
   setupFlags.haveRPM = true;
   setupFlags.haveSpace = true;
@@ -1335,6 +1485,19 @@ void applyStandardDefaults() {
 
 void applyStandardDefaultProfile() {
   calProfile.valid = true;
+  if (savedWindowAvailable()) {
+    calProfile.topInsetSteps     = saved.window.topInsetSteps;
+    calProfile.bottomInsetSteps  = saved.window.bottomInsetSteps;
+    calProfile.offTop_um         = saved.window.offTop_um;
+    calProfile.offBottom_um      = saved.window.offBottom_um;
+    calProfile.softDist_um       = saved.window.softDist_um;
+    calProfile.softPct           = saved.window.softPct;
+    calProfile.chaosEnable       = saved.window.chaosEnable != 0;
+    calProfile.chaosPct          = saved.window.chaosPct;
+    calProfile.chaosPersistTurns = saved.window.chaosPersistTurns;
+    calProfile.rampRPMperSec     = saved.window.rampRPMperSec;
+    return;
+  }
   calProfile.topInsetSteps = DEFAULT_PROFILE_TOP_INSET_STEPS;
   calProfile.bottomInsetSteps = DEFAULT_PROFILE_BOTTOM_INSET_STEPS;
   calProfile.offTop_um = DEFAULT_CAL_OFFTOP_UM;
@@ -1343,21 +1506,25 @@ void applyStandardDefaultProfile() {
   calProfile.softPct = DEFAULT_PROFILE_SOFTPCT;
   calProfile.chaosEnable = DEFAULT_PROFILE_CHAOS_ENABLE;
   calProfile.chaosPct = DEFAULT_PROFILE_CHAOS_PCT;
+  calProfile.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
+  calProfile.rampRPMperSec = DEFAULT_RAMP;
 }
 
 void printDefcalProfileString() {
-  // Built from the live constants so the banner can never disagree with what is applied.
+  // Printed from calProfile, which applyStandardDefaultProfile() has just loaded, so it
+  // always matches what defcal applies (saved settings or the code constants).
   Serial.print("CALPROFILE_V2,");
-  Serial.print(DEFAULT_PROFILE_TOP_INSET_STEPS); Serial.print(",");
-  Serial.print(DEFAULT_PROFILE_BOTTOM_INSET_STEPS); Serial.print(",");
-  Serial.print(DEFAULT_CAL_OFFTOP_UM); Serial.print(",");
-  Serial.print(DEFAULT_CAL_OFFBOTTOM_UM); Serial.print(",");
-  Serial.print(DEFAULT_PROFILE_SOFTDIST_UM); Serial.print(",");
-  Serial.print(DEFAULT_PROFILE_SOFTPCT); Serial.print(",");
-  Serial.print(DEFAULT_PROFILE_CHAOS_ENABLE ? 1 : 0); Serial.print(",");
-  Serial.print(DEFAULT_PROFILE_CHAOS_PCT); Serial.print(",");
-  Serial.print(DEFAULT_CHAOS_PERSIST_TURNS); Serial.print(",");
-  Serial.println(DEFAULT_RAMP);
+  Serial.print(calProfile.topInsetSteps); Serial.print(",");
+  Serial.print(calProfile.bottomInsetSteps); Serial.print(",");
+  Serial.print(calProfile.offTop_um); Serial.print(",");
+  Serial.print(calProfile.offBottom_um); Serial.print(",");
+  Serial.print(calProfile.softDist_um); Serial.print(",");
+  Serial.print(calProfile.softPct); Serial.print(",");
+  Serial.print(calProfile.chaosEnable ? 1 : 0); Serial.print(",");
+  Serial.print(calProfile.chaosPct); Serial.print(",");
+  Serial.print(calProfile.chaosPersistTurns); Serial.print(",");
+  Serial.print(calProfile.rampRPMperSec);
+  Serial.println(savedWindowAvailable() ? " (source=saved)" : " (source=code defaults)");
 }
 
 bool startDefaultDefcal(bool verbose = true) {
@@ -1449,8 +1616,8 @@ bool applyStoredCalProfileToCurrentHardBounds() {
   cfg.softPct = calProfile.softPct;
   cfg.chaosEnable = calProfile.chaosEnable;
   cfg.chaosPct = calProfile.chaosPct;
-  cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
-  cfg.rampRPMperSec = DEFAULT_RAMP;
+  cfg.chaosPersistTurns = calProfile.chaosPersistTurns;
+  cfg.rampRPMperSec = calProfile.rampRPMperSec;
 
   updateEffectiveBounds();
 
@@ -1482,6 +1649,498 @@ bool importCalProfileStringOnly(const String& payload) {
 void clearCalProfile() {
   calProfile = CalProfile();
   Serial.println("OK cal profile cleared");
+}
+
+// -----------------------------------------------------------------------------
+// Saved settings (EEPROM): save / saved / clearsaved, loaded at power-up
+// -----------------------------------------------------------------------------
+uint32_t crc32Bytes(const void* data, size_t n) {
+  const uint8_t* p = static_cast<const uint8_t*>(data);
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; ++i) {
+    crc ^= p[i];
+    for (uint8_t k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+uint32_t savedCrc32(const SavedSettings& s) { return crc32Bytes(&s, offsetof(SavedSettings, crc)); }
+
+static constexpr int32_t MAX_SPACE_UM = (int32_t)(((int64_t)TRAV_STEPS_PER_REV * TRAV_STEP_NM) / 1000);
+
+// Range checks so a record from older/edited firmware can never load nonsense.
+bool savedRecordSane(const SavedSettings& s) {
+  if (s.job.rpm < MIN_RPM || s.job.rpm > MAX_RPM) return false;
+  if (s.job.totalTurns == 0) return false;
+  if (s.job.space_um < 0 || s.job.space_um > MAX_SPACE_UM) return false;
+  if (s.job.tapCount > 3) return false;
+  if (s.windowValid) {
+    if (s.window.softPct > 100 || s.window.chaosPct > 100) return false;
+    if (s.window.rampRPMperSec < MIN_RAMP_RPM_S) return false;
+    if (s.window.softDist_um < 0) return false;
+  }
+  if (s.tensionValid && (!isfinite(s.tension.countsPerGram) || s.tension.countsPerGram == 0.0f)) return false;
+  return true;
+}
+
+// Returns a one-line description of what happened, for the power-up banner.
+const char* loadSavedSettings() {
+  savedValid = false;
+  SavedSettings s;
+  EEPROM.get(SAVED_EEPROM_ADDR, s);
+  if (s.magic != SAVED_MAGIC) return "none (code defaults in use; send save to keep your settings)";
+  if (s.version != SAVED_VERSION || s.size != sizeof(SavedSettings)) {
+    return "IGNORED: written by a different firmware layout (send save to rewrite)";
+  }
+  if (s.crc != savedCrc32(s)) return "IGNORED: checksum mismatch (send save to rewrite)";
+  if (!savedRecordSane(s)) return "IGNORED: values out of range (send save to rewrite)";
+
+  saved = s;
+  savedValid = true;
+  if (saved.windowValid && saved.travStepNm != TRAV_STEP_NM) {
+    // Insets are counted in traverse steps; a new lead screw or DIP setting moves them.
+    saved.windowValid = 0;
+    return "loaded, but the saved WINDOW was skipped: traverse step size changed since it was saved (re-run cal, then save)";
+  }
+  return "loaded";
+}
+
+// Job settings and drift compensation from the saved record. Used at power-up and by
+// reset/resetall. Does not mark the required settings as entered: defcal does that, and
+// a manual cal still needs dir / rpm / turns / space typed (or confirmed) each session.
+void applySavedJobSettings() {
+  if (!savedValid) return;
+  cfg.winderCW = saved.job.winderCW != 0;
+  cfg.rpm = saved.job.rpm;
+  cfg.totalTurns = saved.job.totalTurns;
+  cfg.space_um = saved.job.space_um;
+  cfg.tapCount = saved.job.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = saved.job.tapTargets[i];
+  normalizeTapConfig(false);
+  cfg.driftCompSteps = saved.job.driftCompSteps;
+  cfg.driftCompTurns = saved.job.driftCompTurns;
+}
+
+void applySavedTensionCalibration() {
+  if (!savedValid || !saved.tensionValid) return;
+  tension.zero = saved.tension.zero;
+  tension.calRaw = saved.tension.calRaw;
+  tension.refGrams = saved.tension.refGrams;
+  tension.countsPerGram = saved.tension.countsPerGram;
+  tension.calibrated = true;
+}
+
+void saveSettingsCommand() {
+  if (machineMoving()) {
+    // Flash-emulated EEPROM writes can stall loop() (and so step generation) for milliseconds.
+    Serial.println("ERR stop all motion before save");
+    return;
+  }
+
+  SavedSettings s;
+  memset(&s, 0, sizeof(s));
+  s.magic = SAVED_MAGIC;
+  s.version = SAVED_VERSION;
+  s.size = sizeof(SavedSettings);
+  s.travStepNm = TRAV_STEP_NM;
+
+  const char* windowNote;
+  if (cal.hardValid && cal.softValid) {
+    s.windowValid = 1;
+    s.window.topInsetSteps     = cal.hardTopSteps - cal.softTopSteps;
+    s.window.bottomInsetSteps  = cal.softBottomSteps - cal.hardBottomSteps;
+    s.window.offTop_um         = cfg.offTop_um;
+    s.window.offBottom_um      = cfg.offBottom_um;
+    s.window.softDist_um       = cfg.softDist_um;
+    s.window.softPct           = cfg.softPct;
+    s.window.chaosEnable       = cfg.chaosEnable ? 1 : 0;
+    s.window.chaosPct          = cfg.chaosPct;
+    s.window.chaosPersistTurns = cfg.chaosPersistTurns;
+    s.window.rampRPMperSec     = cfg.rampRPMperSec;
+    windowNote = "saved from current calibration";
+  } else if (savedWindowAvailable()) {
+    s.windowValid = 1;
+    s.window = saved.window;
+    windowNote = "kept previous (no valid calibration this session)";
+  } else {
+    windowNote = "not saved (run cal or defcal first)";
+  }
+
+  s.job.winderCW = cfg.winderCW ? 1 : 0;
+  s.job.rpm = cfg.rpm;
+  s.job.totalTurns = cfg.totalTurns;
+  s.job.space_um = cfg.space_um;
+  s.job.tapCount = cfg.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) s.job.tapTargets[i] = cfg.tapTargets[i];
+  s.job.driftCompSteps = cfg.driftCompSteps;
+  s.job.driftCompTurns = cfg.driftCompTurns;
+
+  const char* tensionNote;
+  if (tension.calibrated) {
+    s.tensionValid = 1;
+    s.tension.zero = (int32_t)tension.zero;
+    s.tension.calRaw = (int32_t)tension.calRaw;
+    s.tension.refGrams = tension.refGrams;
+    s.tension.countsPerGram = tension.countsPerGram;
+    tensionNote = "saved";
+  } else if (savedValid && saved.tensionValid) {
+    s.tensionValid = 1;
+    s.tension = saved.tension;
+    tensionNote = "kept previous (not calibrated this session)";
+  } else {
+    tensionNote = "not saved (run zero, then tare <grams> first)";
+  }
+
+  if (!savedRecordSane(s)) {
+    Serial.println("ERR save refused: a setting is out of range");
+    return;
+  }
+
+  s.crc = savedCrc32(s);
+  EEPROM.put(SAVED_EEPROM_ADDR, s);  // only bytes that differ are rewritten
+
+  SavedSettings check;
+  EEPROM.get(SAVED_EEPROM_ADDR, check);
+  if (memcmp(&check, &s, sizeof(s)) != 0) {
+    Serial.println("ERR save failed: EEPROM read-back did not match");
+    return;
+  }
+
+  saved = s;
+  savedValid = true;
+  Serial.println("OK settings saved; they load automatically at power-up");
+  Serial.print("  window:  "); Serial.println(windowNote);
+  Serial.println("  job:     dir/rpm/turns/space/taps/driftcomp saved");
+  Serial.print("  tension: "); Serial.println(tensionNote);
+}
+
+void printSavedSettings() {
+  Serial.println("=== SAVED SETTINGS (EEPROM) ===");
+  if (!savedValid) {
+    Serial.println("none: defcal and reset use the code constants");
+    return;
+  }
+  Serial.print("WINDOW: ");
+  if (savedWindowAvailable()) {
+    Serial.print("top_inset_steps="); Serial.print(saved.window.topInsetSteps);
+    Serial.print(" ("); Serial.print(stepsToMm(saved.window.topInsetSteps), 3); Serial.print(" mm)");
+    Serial.print(" bottom_inset_steps="); Serial.print(saved.window.bottomInsetSteps);
+    Serial.print(" ("); Serial.print(stepsToMm(saved.window.bottomInsetSteps), 3); Serial.println(" mm)");
+    Serial.print("  offtop="); Serial.print(umToMm(saved.window.offTop_um), 3);
+    Serial.print(" offbottom="); Serial.print(umToMm(saved.window.offBottom_um), 3);
+    Serial.print(" softdist="); Serial.print(umToMm(saved.window.softDist_um), 3);
+    Serial.print(" softpct="); Serial.print(saved.window.softPct);
+    Serial.print(" chaos="); Serial.print(saved.window.chaosEnable ? (int)saved.window.chaosPct : 0);
+    Serial.print("%/"); Serial.print(saved.window.chaosPersistTurns);
+    Serial.print(" ramp="); Serial.println(saved.window.rampRPMperSec);
+  } else {
+    Serial.println("none (defcal uses the code constants)");
+  }
+  Serial.print("JOB: dir="); Serial.print(dirName(saved.job.winderCW != 0));
+  Serial.print(" rpm="); Serial.print(saved.job.rpm);
+  Serial.print(" turns="); Serial.print(saved.job.totalTurns);
+  Serial.print(" space="); Serial.print(umToMm(saved.job.space_um), 3);
+  Serial.print(" taps="); Serial.print(saved.job.tapCount);
+  for (uint8_t i = 0; i < saved.job.tapCount && i < 3; ++i) {
+    Serial.print(i == 0 ? " [" : ","); Serial.print(saved.job.tapTargets[i]);
+    if (i + 1 == saved.job.tapCount) Serial.print("]");
+  }
+  Serial.print(" driftcomp="); Serial.print(saved.job.driftCompSteps);
+  Serial.print("/"); Serial.println(saved.job.driftCompTurns);
+  Serial.print("TENSION: ");
+  if (saved.tensionValid) {
+    Serial.print("zero_raw="); Serial.print(saved.tension.zero);
+    Serial.print(" counts_per_g="); Serial.print(saved.tension.countsPerGram, 6);
+    Serial.print(" ref_g="); Serial.println(saved.tension.refGrams, 3);
+  } else {
+    Serial.println("none");
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Wire table and pickup recipes
+// -----------------------------------------------------------------------------
+const WireSize* findWire(uint32_t awg) {
+  for (const WireSize& w : WIRE_TABLE) if (w.awg == awg) return &w;
+  return nullptr;
+}
+
+uint16_t wireOdUm(const WireSize& w, WireBuild b) { return b == WireBuild::HEAVY ? w.heavyUm : w.singleUm; }
+
+bool parseWireBuild(const String& tok, WireBuild& out) {
+  if (tok.length() == 0 || tok == "pe" || tok == "poly" || tok == "sf" || tok == "single") { out = WireBuild::SINGLE; return true; }
+  if (tok == "hf" || tok == "heavy") { out = WireBuild::HEAVY; return true; }
+  return false;
+}
+
+// Turns that fit side by side across the current winding window at the current pitch.
+void printLayerEstimate() {
+  if (!(cal.hardValid && cal.softValid) || cfg.space_um <= 0) {
+    Serial.println("  (run cal or defcal to see turns per layer for your bobbin)");
+    return;
+  }
+  int32_t widthUm = stepsToUm(rt.effectiveTopSteps - rt.effectiveBottomSteps);
+  if (widthUm <= 0) return;
+  uint32_t perLayer = (uint32_t)(widthUm / cfg.space_um);
+  if (perLayer == 0) return;
+  Serial.print("  window "); Serial.print(umToMm(widthUm), 3);
+  Serial.print(" mm -> about "); Serial.print(perLayer);
+  Serial.print(" turns per layer, ");
+  Serial.print((float)cfg.totalTurns / (float)perLayer, 1);
+  Serial.println(" layers for the current turns");
+}
+
+bool validRecipeName(const String& n) {
+  if (n.length() == 0 || n.length() > RECIPE_NAME_LEN) return false;
+  for (unsigned i = 0; i < n.length(); ++i) {
+    char c = n[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+  }
+  return true;
+}
+
+const BuiltinRecipe* findBuiltinRecipe(const String& n) {
+  for (const BuiltinRecipe& r : BUILTIN_RECIPES) if (n == r.name) return &r;
+  return nullptr;
+}
+
+int recipeSlotAddr(uint8_t i) { return RECIPE_EEPROM_ADDR + (int)i * (int)sizeof(RecipeSlot); }
+
+bool readRecipeSlot(uint8_t i, RecipeSlot& r) {
+  EEPROM.get(recipeSlotAddr(i), r);
+  if (r.magic != RECIPE_MAGIC) return false;
+  if (r.crc != crc32Bytes(&r, offsetof(RecipeSlot, crc))) return false;
+  r.name[RECIPE_NAME_LEN] = '\0';
+  if (r.rpm < MIN_RPM || r.rpm > MAX_RPM || r.totalTurns == 0) return false;
+  if (r.space_um < 0 || r.space_um > MAX_SPACE_UM || r.chaosPct > 100 || r.tapCount > 3) return false;
+  return true;
+}
+
+int findRecipeSlot(const String& n) {
+  RecipeSlot r;
+  for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+    if (readRecipeSlot(i, r) && n == r.name) return i;
+  }
+  return -1;
+}
+
+// Loading a recipe replaces the whole job, so not while a wind is moving or paused mid-coil.
+bool recipeChangeAllowed(const char* what) {
+  if (machineMoving() || st.state == MachineState::PAUSED_AUTO || st.state == MachineState::TAP_PAUSE) {
+    Serial.print("ERR "); Serial.print(what);
+    Serial.println(" refused while moving or with a wind paused (stop the wind first)");
+    return false;
+  }
+  return true;
+}
+
+void printJobSummary() {
+  Serial.print("  dir="); Serial.print(dirName(cfg.winderCW));
+  Serial.print(" rpm="); Serial.print(cfg.rpm);
+  Serial.print(" turns="); Serial.print(cfg.totalTurns);
+  Serial.print(" space="); Serial.print(umToMm(cfg.space_um), 3);
+  Serial.print(" chaos="); Serial.print(cfg.chaosEnable ? (int)cfg.chaosPct : 0);
+  Serial.print("%/"); Serial.print(cfg.chaosPersistTurns);
+  Serial.print(" taps="); Serial.println(cfg.tapCount);
+}
+
+void markJobEntered() {
+  setupFlags.haveDir = true;
+  setupFlags.haveRPM = true;
+  setupFlags.haveTurns = true;
+  setupFlags.haveSpace = true;
+}
+
+void loadRecipeCommand(const String& name) {
+  if (!recipeChangeAllowed("recipe")) return;
+  if (name.length() == 0) {
+    Serial.println("ERR use: recipe <name>   (recipes lists them)");
+    return;
+  }
+
+  const BuiltinRecipe* b = findBuiltinRecipe(name);
+  if (b) {
+    const WireSize* w = findWire(b->awg);
+    if (!w) { Serial.println("ERR built-in recipe names an unknown wire size"); return; }
+    cfg.winderCW = b->cw;
+    cfg.rpm = b->rpm;
+    cfg.totalTurns = b->turns;
+    cfg.space_um = wireOdUm(*w, b->build);
+    cfg.chaosEnable = DEFAULT_CHAOS_ENABLE;
+    cfg.chaosPct = DEFAULT_CHAOS_PCT;
+    cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
+    cfg.tapCount = 0;
+    for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = 0;
+    markJobEntered();
+    Serial.print("OK recipe "); Serial.print(b->name); Serial.print(" (built-in): "); Serial.println(b->desc);
+    Serial.print("  wire "); Serial.print(b->awg); Serial.print(" AWG ");
+    Serial.print(b->build == WireBuild::HEAVY ? "heavy build" : "single build (plain enamel / poly)");
+    Serial.println("; a starting point, adjust turns to your bobbin and target DCR");
+    printJobSummary();
+    printLayerEstimate();
+    return;
+  }
+
+  int slot = findRecipeSlot(name);
+  if (slot < 0) {
+    Serial.println("ERR no recipe by that name (recipes lists them)");
+    return;
+  }
+  RecipeSlot r;
+  readRecipeSlot((uint8_t)slot, r);
+  cfg.winderCW = r.winderCW != 0;
+  cfg.rpm = r.rpm;
+  cfg.totalTurns = r.totalTurns;
+  cfg.space_um = r.space_um;
+  cfg.chaosEnable = r.chaosEnable != 0;
+  cfg.chaosPct = r.chaosPct;
+  cfg.chaosPersistTurns = r.chaosPersistTurns;
+  cfg.tapCount = r.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = r.tapTargets[i];
+  normalizeTapConfig(false);
+  markJobEntered();
+  Serial.print("OK recipe "); Serial.print(r.name); Serial.println(" (saved)");
+  printJobSummary();
+  printLayerEstimate();
+}
+
+void saveRecipeCommand(const String& name) {
+  if (!recipeChangeAllowed("saverecipe")) return;
+  if (!validRecipeName(name)) {
+    Serial.println("ERR use: saverecipe <name>   (1-15 chars: a-z 0-9 - _)");
+    return;
+  }
+  if (findBuiltinRecipe(name)) {
+    Serial.println("ERR that name is a built-in recipe; pick another (e.g. add your initials)");
+    return;
+  }
+
+  int slot = findRecipeSlot(name);
+  bool replacing = slot >= 0;
+  if (!replacing) {
+    RecipeSlot probe;
+    for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+      if (!readRecipeSlot(i, probe)) { slot = i; break; }
+    }
+  }
+  if (slot < 0) {
+    Serial.println("ERR all recipe slots are in use; delrecipe one first");
+    return;
+  }
+
+  RecipeSlot r;
+  memset(&r, 0, sizeof(r));
+  r.magic = RECIPE_MAGIC;
+  strncpy(r.name, name.c_str(), RECIPE_NAME_LEN);
+  r.winderCW = cfg.winderCW ? 1 : 0;
+  r.chaosEnable = cfg.chaosEnable ? 1 : 0;
+  r.chaosPct = cfg.chaosPct;
+  r.chaosPersistTurns = cfg.chaosPersistTurns;
+  r.rpm = cfg.rpm;
+  r.totalTurns = cfg.totalTurns;
+  r.space_um = cfg.space_um;
+  r.tapCount = cfg.tapCount;
+  for (uint8_t i = 0; i < 3; ++i) r.tapTargets[i] = cfg.tapTargets[i];
+  r.crc = crc32Bytes(&r, offsetof(RecipeSlot, crc));
+
+  if (r.rpm < MIN_RPM || r.rpm > MAX_RPM || r.totalTurns == 0 || r.space_um < 0 || r.space_um > MAX_SPACE_UM) {
+    Serial.println("ERR saverecipe refused: rpm, turns or space out of range");
+    return;
+  }
+
+  EEPROM.put(recipeSlotAddr((uint8_t)slot), r);
+  RecipeSlot check;
+  if (!readRecipeSlot((uint8_t)slot, check) || memcmp(&check, &r, sizeof(r)) != 0) {
+    Serial.println("ERR saverecipe failed: EEPROM read-back did not match");
+    return;
+  }
+  Serial.print("OK recipe "); Serial.print(r.name);
+  Serial.println(replacing ? " updated" : " saved");
+  printJobSummary();
+}
+
+void deleteRecipeCommand(const String& name) {
+  if (machineMoving()) {
+    Serial.println("ERR stop all motion before delrecipe");
+    return;
+  }
+  if (findBuiltinRecipe(name)) {
+    Serial.println("ERR built-in recipes cannot be deleted");
+    return;
+  }
+  int slot = findRecipeSlot(name);
+  if (slot < 0) {
+    Serial.println("ERR no saved recipe by that name");
+    return;
+  }
+  uint32_t blank = 0xFFFFFFFFu;
+  EEPROM.put(recipeSlotAddr((uint8_t)slot), blank);
+  Serial.print("OK recipe "); Serial.print(name); Serial.println(" deleted");
+}
+
+void listRecipes() {
+  Serial.println("=== RECIPES ===");
+  Serial.println("Built-in (rough starting points, adjust to your bobbin and target DCR):");
+  for (const BuiltinRecipe& b : BUILTIN_RECIPES) {
+    const WireSize* w = findWire(b.awg);
+    Serial.print("  "); Serial.print(b.name);
+    Serial.print("  "); Serial.print(b.awg); Serial.print(" AWG ");
+    Serial.print(b.build == WireBuild::HEAVY ? "hf" : "pe");
+    Serial.print(" space="); Serial.print(w ? umToMm(wireOdUm(*w, b.build)) : 0.0f, 3);
+    Serial.print(" turns="); Serial.print(b.turns);
+    Serial.print(" rpm="); Serial.print(b.rpm);
+    Serial.print(" dir="); Serial.print(dirName(b.cw));
+    Serial.print("  - "); Serial.println(b.desc);
+  }
+  Serial.print("Saved ("); Serial.print(RECIPE_SLOTS); Serial.println(" slots):");
+  uint8_t used = 0;
+  RecipeSlot r;
+  for (uint8_t i = 0; i < RECIPE_SLOTS; ++i) {
+    if (!readRecipeSlot(i, r)) continue;
+    used++;
+    Serial.print("  "); Serial.print(r.name);
+    Serial.print("  space="); Serial.print(umToMm(r.space_um), 3);
+    Serial.print(" turns="); Serial.print(r.totalTurns);
+    Serial.print(" rpm="); Serial.print(r.rpm);
+    Serial.print(" dir="); Serial.print(dirName(r.winderCW != 0));
+    Serial.print(" chaos="); Serial.print(r.chaosEnable ? (int)r.chaosPct : 0);
+    Serial.print("%/"); Serial.print(r.chaosPersistTurns);
+    Serial.print(" taps="); Serial.println(r.tapCount);
+  }
+  if (used == 0) Serial.println("  none yet: set up a job, then saverecipe <name>");
+}
+
+void wireCommand(const String& awgTok, const String& buildTok) {
+  uint32_t awg = 0;
+  WireBuild b = WireBuild::SINGLE;
+  const WireSize* w = nullptr;
+  if (!parseUInt(awgTok, awg) || !(w = findWire(awg)) || !parseWireBuild(buildTok, b)) {
+    Serial.println("ERR use: wire <41-44> [pe|poly|sf|hf]   (pe/poly/sf = single build, hf = heavy formvar)");
+    return;
+  }
+  cfg.space_um = wireOdUm(*w, b);
+  setupFlags.haveSpace = true;
+  Serial.print("OK space="); Serial.print(umToMm(cfg.space_um), 3);
+  Serial.print(" (");
+  Serial.print(awg); Serial.print(" AWG ");
+  Serial.print(b == WireBuild::HEAVY ? "heavy" : "single");
+  Serial.print(" build, typical OD; bare copper ");
+  Serial.print(umToMm(w->bareUm), 3);
+  Serial.println(" mm)");
+  printLayerEstimate();
+}
+
+void clearSavedSettings() {
+  if (machineMoving()) {
+    Serial.println("ERR stop all motion before clearsaved");
+    return;
+  }
+  uint32_t blank = 0xFFFFFFFFu;
+  EEPROM.put(SAVED_EEPROM_ADDR, blank);  // breaks the magic number; the rest is ignored
+  savedValid = false;
+  memset(&saved, 0, sizeof(saved));
+  Serial.println("OK saved settings cleared; defcal and reset now use the code constants");
+  Serial.println("   (settings in use right now are unchanged until the next defcal / reset / power-up)");
 }
 
 // -----------------------------------------------------------------------------
@@ -2606,6 +3265,8 @@ void doReset(bool keepTensionCal) {
   chaosEntropy = ChaosEntropyInfo();
   tension = TensionData();
 
+  applySavedJobSettings();  // dir / rpm / turns / space / taps / driftcomp from EEPROM, if saved
+
   if (keepTensionCal) {
     tension.calibrated    = keepCalibrated;
     tension.zero          = keepZero;
@@ -2875,8 +3536,14 @@ void printStatus() {
   Serial.print("PROFILE_SOFTPCT: "); Serial.println(calProfile.softPct);
   Serial.print("PROFILE_CHAOS_ENABLE: "); Serial.println(calProfile.chaosEnable ? 1 : 0);
   Serial.print("PROFILE_CHAOS_PCT: "); Serial.println(calProfile.chaosPct);
-  Serial.print("PROFILE_CHAOS_PERSIST_TURNS: "); Serial.println(DEFAULT_CHAOS_PERSIST_TURNS);
-  Serial.print("PROFILE_RAMP_RPM_PER_SEC: "); Serial.println(DEFAULT_RAMP);
+  Serial.print("PROFILE_CHAOS_PERSIST_TURNS: "); Serial.println(calProfile.chaosPersistTurns);
+  Serial.print("PROFILE_RAMP_RPM_PER_SEC: "); Serial.println(calProfile.rampRPMperSec);
+
+  Serial.println();
+  Serial.print("SAVED_SETTINGS: "); Serial.print(savedValid ? 1 : 0);
+  Serial.print(" window="); Serial.print(savedWindowAvailable() ? 1 : 0);
+  Serial.print(" tension="); Serial.print((savedValid && saved.tensionValid) ? 1 : 0);
+  Serial.println("  (send saved for details)");
 
   Serial.println();
 }
@@ -2946,6 +3613,19 @@ void printHelp() {
   Serial.println("  tensionoff                // disable HX711 reading");
   Serial.println("  tdrop on|off              // enable/disable adaptive tension-drop fault");
   Serial.println();
+  Serial.println("[PICKUP RECIPES]");
+  Serial.println("  recipes                   // list built-in and saved recipes");
+  Serial.println("  recipe <name>             // load dir/rpm/turns/space/chaos/taps (after defcal)");
+  Serial.println("  saverecipe <name>         // store the current job under a name (8 slots)");
+  Serial.println("  delrecipe <name>");
+  Serial.println("  wire <41-44> [pe|hf]      // set space to the wire's typical outside diameter");
+  Serial.println();
+  Serial.println("[SAVED SETTINGS (kept through power-off)]");
+  Serial.println("  save                      // store window, job settings, driftcomp, tension calibration");
+  Serial.println("  saved                     // show what is stored");
+  Serial.println("  clearsaved                // forget it; defcal/reset go back to the code constants");
+  Serial.println("  rezero                    // new tension zero, keeps the saved tare scale");
+  Serial.println();
   Serial.println("[RESET]");
   Serial.println("  reset                     // full reset but KEEPS the HX711 zero + tare calibration");
   Serial.println("  resetall                  // full reset including tension calibration");
@@ -2996,6 +3676,30 @@ void processCommand(String line) {
       return;
     }
     tensionTareKnownMass(grams, TENSION_CAL_SAMPLES);
+    return;
+  }
+
+  if (cmd == "rezero") {
+    if (machineMoving()) {
+      Serial.println("ERR stop all motion before rezero (blocking HX711 read)");
+      return;
+    }
+    tensionRezeroKeepScale(TENSION_CAL_SAMPLES);
+    return;
+  }
+
+  if (cmd == "save" || cmd == "saveprofile") { saveSettingsCommand(); return; }
+  if (cmd == "saved") { printSavedSettings(); return; }
+  if (cmd == "clearsaved") { clearSavedSettings(); return; }
+
+  if (cmd == "recipes") { listRecipes(); return; }
+  if (cmd == "recipe") { loadRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "saverecipe") { saveRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "delrecipe") { deleteRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "wire") {
+    String awgTok = nextToken(lower, pos);
+    String buildTok = nextToken(lower, pos);
+    wireCommand(awgTok, buildTok);
     return;
   }
 
@@ -3775,6 +4479,11 @@ void setup() {
   traverse.begin(PIN_TRAV_STEP, PIN_TRAV_DIR, false ^ TRAVERSE_DIR_INVERT, TRAVERSE_DIR_INVERT);
 
   hx711Begin();
+
+  const char* savedLoadNote = loadSavedSettings();
+  applySavedJobSettings();
+  applySavedTensionCalibration();
+
   tensionResetWindow();
   resetTensionDropFaultMonitor();
 
@@ -3783,10 +4492,14 @@ void setup() {
   enterState(MachineState::IDLE);
 
   Serial.println();
-  Serial.println("Open Winder Ready - public release r2 2026-10-11 (from rev 2026-09-16b)");
+  Serial.println("Open Winder Ready - public release r2 2026-10-11 + saved settings (from rev 2026-09-16b)");
   Serial.println("  winder 400 steps/rev, traverse 400 steps/rev (BOTH DM542: SW5 OFF, SW6 ON, SW7 ON, SW8 ON)");
   Serial.println("  traverse lead 5 mm/rev = 12.5 um per step");
   Serial.println("  HX711 on pins 30/31 at 3.3 V, limits 7=BOTTOM 8=TOP, permit/snag not fitted");
+  Serial.print("  saved settings: "); Serial.println(savedLoadNote);
+  if (savedValid && saved.tensionValid) {
+    Serial.println("  tension calibration restored; send rezero with nothing on the sensor to refresh the zero");
+  }
   printHelp();
 }
 

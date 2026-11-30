@@ -8,7 +8,8 @@ Target: Teensy 4.1, built with Arduino IDE + Teensyduino.
 
 - Set `TRAV_LEAD_UM_PER_REV` to your traverse lead screw in microns per revolution. The default is 5000 (5 mm/rev, the reference machine). Lead x 1000 / `TRAV_STEPS_PER_REV` must be a whole number of nanometres; the build stops with a message if it is not.
 - Set `WINDER_STEPS_PER_REV` and `TRAV_STEPS_PER_REV` to match the DM542T DIP switches on each drive (the defaults assume 400 steps/rev: SW5 OFF, SW6 ON, SW7 ON, SW8 ON).
-- The `defcal` window constants (`DEFAULT_PROFILE_*`, `DEFAULT_CAL_OFF*`) came from the reference machine. Run `cal`, set your bounds with `jogt`/`jogb`/`savet`/`saveb`, send `donecal`, then `stat`, and copy `DEF_TOP_INSET_STEPS` / `DEF_BOTTOM_INSET_STEPS` into the sketch.
+- The `defcal` window constants (`DEFAULT_PROFILE_*`, `DEFAULT_CAL_OFF*`) came from the reference machine. Run `cal`, set your bounds with `jogt`/`jogb`/`savet`/`saveb`, send `donecal`, then `save`. The window is stored in EEPROM and `defcal` uses it from then on, so there is nothing to paste into the sketch. (Copying the `stat` values into the constants still works if you prefer.)
+- Calibrate tension once (`zero`, then `tare <grams>`), then `save`. After later power-ups send `rezero` with nothing on the sensor; the tare scale is kept.
 
 ## Running a wind
 
@@ -22,6 +23,19 @@ space 1.0
 defcal
 start
 ```
+
+For a bass pickup, load a recipe instead of typing the job (run `defcal` first, since it reloads rpm and space):
+
+```
+defcal
+recipe pbass        (or pbass-rw, jbass-neck, jbass-bridge; send recipes for the list)
+wire 43 hf          (optional: a different wire sets space to its outside diameter)
+turns 9500          (optional: your own turn count)
+saverecipe my-pbass
+start
+```
+
+The built-in turn counts are rough starting points. Adjust them to your bobbin and target DC resistance.
 
 Wiring for every pin used here is in `../../hardware/wiring/open_winder_wiring.csv`.
 
