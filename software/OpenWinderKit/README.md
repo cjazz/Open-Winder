@@ -1,0 +1,83 @@
+# OpenWinderKit
+
+A Swift package for talking to the Open Winder from a Mac: the serial link to the Teensy, line framing, a parser for what the firmware prints, and a simulated winder to develop against without hardware. It is the groundwork for a SwiftUI app; it has no UI of its own.
+
+It has no dependencies beyond Apple's frameworks. Requires macOS 13+ and Swift 6 (Xcode 16 or later).
+
+**Status:** the serial layer is tested against a virtual serial port (a pseudo-terminal) and the parser against lines built from the firmware source. It has **not** been run against a real Teensy or a real wind yet. Check the first real transcripts against the parser and simulator before building on them.
+
+## Layers
+
+| Piece | What it does |
+| --- | --- |
+| `WinderTransport` | A byte link: `incoming` (an `AsyncStream<Data>`), `send`, `close`. Everything above works on any transport |
+| `SerialTransport` | A real serial port (termios, raw 8N1, 115200). Opened exclusively, so the Arduino Serial Monitor cannot hold the port at the same time |
+| `SerialPortDiscovery` | Lists `/dev/cu.usbmodem*` and `/dev/cu.usbserial*` devices |
+| `SimulatedWinderTransport` | A fake winder that speaks the text protocol (`dir`, `rpm`, `turns`, `space`, `defcal`, `start`, `pause`, `resume`, `stop`, `stat`, `help`), with time advanced by `tick()` or `startTicking()` |
+| `LineFramer` | Splits bytes into lines (LF or CRLF), replaces bad UTF-8, caps line length |
+| `WinderParser` | Classifies a line as `ok`, `error`, `status`, `tensionPlot`, `event` (`RECAL_DRIFT`, `FAULTSNAP`) or `info` |
+| `WinderStatus` | The `STATUS …` line as typed fields (state, turns, rpm, traverse position, limits, tension) |
+| `WinderConnection` | An actor that owns a transport: broadcasts lines (`lines(replay:)`), `send`, `request` (one `OK`/`ERR` reply) and `collect` (multi-line replies) |
+
+## Using it
+
+```swift
+import OpenWinderKit
+
+let port = SerialPortDiscovery.candidatePorts().first!
+let winder = WinderConnection(transport: try SerialTransport(path: port))
+
+// Commands with a single OK/ERR reply
+try await winder.request("dir cw")
+try await winder.request("rpm 500")
+
+// Commands that print a report
+let report = try await winder.collect("stat")
+
+// Live status while winding
+for await line in await winder.lines() {
+    if case .status(let s) = line.message { print(s.turns, s.rpmNow, s.tension) }
+}
+```
+
+For development without hardware, swap the transport:
+
+```swift
+let sim = SimulatedWinderTransport()
+sim.startTicking()                       // one simulated second per real second
+let winder = WinderConnection(transport: sim)
+```
+
+### Things to know
+
+- **The firmware is not request/response.** STATUS and plot lines arrive by themselves, and `stat`, `help`, `saved` and `recipes` print many lines with no closing `OK`. `request` takes the first `OK`/`ERR` that arrives as the reply, so do not issue it while something else is commanding the winder. Overlapping requests throw `requestInProgress`.
+- **Errors you can match on:** `WinderError.device(text)` for an `ERR` reply, `.timeout`, `.disconnected` (the cable was pulled), `.invalidCommand` (a newline in the command).
+- **Disconnects:** `lines()` streams finish and `isConnected` turns false. A winder that loses its USB link keeps winding, so show a clear "disconnected" state in the UI. Never make stopping the machine depend on the link.
+- **DTR:** the Teensy only talks while the host holds DTR. macOS asserts it when the port opens.
+- **App Sandbox:** a sandboxed app needs the `com.apple.security.device.serial` entitlement to open the port.
+
+## `owterm`: a terminal and transcript recorder
+
+```bash
+swift run owterm ports                          # list USB serial devices
+swift run owterm monitor                        # first device found; typed lines are sent
+swift run owterm monitor /dev/cu.usbmodem1401 --log ~/winder-session.log
+swift run owterm send /dev/cu.usbmodem1401 stat # one command, print the reply
+swift run owterm monitor sim                    # try it against the simulator, no hardware
+```
+
+`--log` appends a timestamped transcript (`<` received, `>` sent). During bench bring-up, record the first power-up, `stat`, a calibration and a short wind. Those transcripts become the parser's test data and show where the simulator differs from the real firmware.
+
+## Tests
+
+```bash
+swift test
+```
+
+35 tests: framing, parsing, the connection against the simulator, and the serial layer against a pseudo-terminal. None of them need hardware.
+
+## Next steps
+
+- Record real transcripts and compare them with `SimulatedWinderTransport` and the parser tests.
+- Parse the `stat`, `saved` and `recipes` reports into typed values (today they come back as plain lines).
+- A SwiftUI app on top: connection, live status and tension chart, job setup with recipes, a calibration walkthrough, and fault display.

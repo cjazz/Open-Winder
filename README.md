@@ -36,6 +36,7 @@ hardware/
   step/         Exported STEP files (winder body, brackets, load-cell pulley, etc.)
   wiring/       Pinout tables, wiring notes, and open_winder_wiring.csv
   bom.md        Bill of materials with sourcing links
+software/       OpenWinderKit: Swift package for a Mac app (serial link, parser, simulator) and the owterm tool
 docs/           Build & wiring guide, bug write-ups, firmware architecture notes, command protocol
 ```
 
