@@ -7,10 +7,13 @@ let package = Package(
     products: [
         .library(name: "OpenWinderKit", targets: ["OpenWinderKit"]),
         .executable(name: "owterm", targets: ["owterm"]),
+        .executable(name: "OpenWinderApp", targets: ["OpenWinderApp"]),
     ],
     targets: [
         .target(name: "OpenWinderKit"),
         .executableTarget(name: "owterm", dependencies: ["OpenWinderKit"]),
-        .testTarget(name: "OpenWinderKitTests", dependencies: ["OpenWinderKit"]),
+        .target(name: "OpenWinderUI", dependencies: ["OpenWinderKit"]),
+        .executableTarget(name: "OpenWinderApp", dependencies: ["OpenWinderUI"]),
+        .testTarget(name: "OpenWinderKitTests", dependencies: ["OpenWinderKit", "OpenWinderUI"]),
     ]
 )

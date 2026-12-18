@@ -1,6 +1,6 @@
 # OpenWinderKit
 
-A Swift package for talking to the Open Winder from a Mac: the serial link to the Teensy, line framing, a parser for what the firmware prints, and a simulated winder to develop against without hardware. It is the groundwork for a SwiftUI app; it has no UI of its own.
+A Swift package for talking to the Open Winder from a Mac: the serial link to the Teensy, line framing, a parser for what the firmware prints, and a simulated winder to develop against without hardware. It also contains a first SwiftUI app built on those layers.
 
 It has no dependencies beyond Apple's frameworks. Requires macOS 13+ and Swift 6 (Xcode 16 or later).
 
@@ -56,6 +56,22 @@ let winder = WinderConnection(transport: sim)
 - **DTR:** the Teensy only talks while the host holds DTR. macOS asserts it when the port opens.
 - **App Sandbox:** a sandboxed app needs the `com.apple.security.device.serial` entitlement to open the port.
 
+## The app
+
+```bash
+sh scripts/make-app.sh && open ".build/Open Winder.app"
+```
+
+Pick **Simulator** (or a serial port), then **Connect**, **Calibrate (defcal)** and **Start**. The screen shows state, turns, rpm, traverse position, limits, a tension chart and a log, with Pause, Resume, Clear fault and Stop (⌘.). `swift run OpenWinderApp` also works.
+
+- Connecting sends nothing. Calibrate and Start move a real machine.
+- Start sends `dir`, `rpm`, `turns` and `space` first, and sends `start` only if all are accepted and Stop was not pressed meanwhile. These override the rpm and space that `defcal` loaded.
+- The app's Stop is not an emergency stop. Use the power switch.
+- The state is unknown right after connecting to a real winder until it prints something that reveals it; Calibrate is available then, so check the machine is idle first.
+- The bundle is unsigned and not sandboxed, for local use.
+
+`OpenWinderUI` holds the view (`ContentView`), its `WinderViewModel` and the `Dashboard` state built from the winder's lines.
+
 ## `owterm`: a terminal and transcript recorder
 
 ```bash
@@ -74,10 +90,10 @@ swift run owterm monitor sim                    # try it against the simulator, 
 swift test
 ```
 
-35 tests: framing, parsing, the connection against the simulator, and the serial layer against a pseudo-terminal. None of them need hardware.
+42 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal. None of them need hardware.
 
 ## Next steps
 
 - Record real transcripts and compare them with `SimulatedWinderTransport` and the parser tests.
 - Parse the `stat`, `saved` and `recipes` reports into typed values (today they come back as plain lines).
-- A SwiftUI app on top: connection, live status and tension chart, job setup with recipes, a calibration walkthrough, and fault display.
+- App: recipes and saved settings, a manual calibration walkthrough (`cal`, jog, `savet`, `saveb`), taps, and fuller fault display.
