@@ -35,6 +35,8 @@ saverecipe my-pbass
 start
 ```
 
+To build the coil thicker in the middle or at the ends, send `shape hump 30` or `shape ends 30` before `start` (`shape flat` turns it off). `save` and `saverecipe` keep it.
+
 The built-in turn counts are rough starting points. Adjust them to your bobbin and target DC resistance.
 
 Wiring for every pin used here is in `../../hardware/wiring/open_winder_wiring.csv`.

@@ -2,7 +2,7 @@ import SwiftUI
 import Charts
 import OpenWinderKit
 
-/// Designs a buildup shape and previews the coil. Nothing here reaches the winder.
+/// Designs a buildup shape and previews the coil. The view model sends the shape on Start.
 struct CoilShapeView: View {
     @ObservedObject var model: WinderViewModel
 
@@ -10,7 +10,7 @@ struct CoilShapeView: View {
         let coil = preview(model.shape)
         let flat = preview(CoilShape())
         VStack(alignment: .leading, spacing: 12) {
-            Label("Preview only: the firmware can't wind shapes yet, so Start winds a flat coil.",
+            Label("Start sends this shape to the winder. Winding it needs firmware with the shape command.",
                   systemImage: "info.circle")
                 .foregroundStyle(.secondary)
             controls

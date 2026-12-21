@@ -13,7 +13,7 @@ It has no dependencies beyond Apple's frameworks. Requires macOS 13+ and Swift 6
 | `WinderTransport` | A byte link: `incoming` (an `AsyncStream<Data>`), `send`, `close`. Everything above works on any transport |
 | `SerialTransport` | A real serial port (termios, raw 8N1, 115200). Opened exclusively, so the Arduino Serial Monitor cannot hold the port at the same time |
 | `SerialPortDiscovery` | Lists `/dev/cu.usbmodem*` and `/dev/cu.usbserial*` devices |
-| `SimulatedWinderTransport` | A fake winder that speaks the text protocol (`dir`, `rpm`, `turns`, `space`, `defcal`, `start`, `pause`, `resume`, `stop`, `stat`, `help`), with time advanced by `tick()` or `startTicking()` |
+| `SimulatedWinderTransport` | A fake winder that speaks the text protocol (`dir`, `rpm`, `turns`, `space`, `shape`, `defcal`, `start`, `pause`, `resume`, `stop`, `stat`, `help`), with time advanced by `tick()` or `startTicking()` |
 | `LineFramer` | Splits bytes into lines (LF or CRLF), replaces bad UTF-8, caps line length |
 | `WinderParser` | Classifies a line as `ok`, `error`, `status`, `tensionPlot`, `event` (`RECAL_DRIFT`, `FAULTSNAP`) or `info` |
 | `WinderStatus` | The `STATUS …` line as typed fields (state, turns, rpm, traverse position, limits, tension) |
@@ -70,13 +70,13 @@ Pick **Simulator** (or a serial port), then **Connect**, **Calibrate (defcal)** 
 - The state is unknown right after connecting to a real winder until it prints something that reveals it; Calibrate is available then, so check the machine is idle first.
 - The bundle is unsigned and not sandboxed, for local use.
 
-### Coil shape (preview only)
+### Coil shape
 
-The **Coil shape** tab designs how the coil builds up across the bobbin: flat, hump or heavy ends, with an amount and a peak (or thinnest) position. It draws the predicted side view from the job's turns and space plus a winding width and wire diameter you enter.
+The **Coil shape** tab designs how the coil builds up across the bobbin: flat, hump or heavy ends, with an amount and a peak (or thinnest) position. It draws the predicted side view from the job's turns and space plus a winding width and wire diameter you enter (those two only feed the preview).
 
-Nothing on this tab is sent to the winder: the firmware can't wind shapes yet, so Start winds a flat coil. The preview shows where turns land, not how the wire settles, and leaves out soft zones and chaos.
+**Start** sends the selected shape to the winder with the other job settings, which needs firmware with the `shape` command. On older firmware a flat coil still starts; a shaped one is not started. The preview shows where turns land, not how the wire settles, and leaves out soft zones and chaos.
 
-A shape changes only the traverse pitch (`CoilShape.pitchScale`), so it adds no extra reversals.
+`CoilShape.pitchScale` and `shapePitchScale` in the firmware are the same function; change them together.
 
 `OpenWinderUI` holds the view (`ContentView`), its `WinderViewModel` and the `Dashboard` state built from the winder's lines.
 
@@ -98,7 +98,7 @@ swift run owterm monitor sim                    # try it against the simulator, 
 swift test
 ```
 
-48 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, and the coil shape math. None of them need hardware.
+53 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, and the coil shape math. None of them need hardware.
 
 ## Next steps
 

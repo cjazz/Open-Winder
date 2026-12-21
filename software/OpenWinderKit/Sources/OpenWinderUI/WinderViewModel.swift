@@ -30,7 +30,7 @@ public final class WinderViewModel: ObservableObject {
     @Published public var turns = 8000
     @Published public var spaceMM = 0.071
 
-    // Coil shape preview. Not sent to the winder.
+    // Coil shape. Start sends the shape; width and wire only feed the preview.
     @Published public var shape = CoilShape()
     @Published public var coilWidthMM = 10.0
     @Published public var wireMM = 0.071
@@ -41,6 +41,8 @@ public final class WinderViewModel: ObservableObject {
     private var reader: Task<Void, Never>?
     private var logCount = 0
     private var stopCount = 0
+    /// Set while an `ERR unknown command` for `shape flat` is harmless and should not be shown.
+    private var expectsNoShapeSupport = false
 
     public init() {}
 
@@ -93,7 +95,13 @@ public final class WinderViewModel: ObservableObject {
 
     private func receive(_ line: ReceivedLine) {
         dashboard.apply(line.message)
-        if case .error(let text) = line.message { errorMessage = text }
+        if case .error(let text) = line.message {
+            if expectsNoShapeSupport && text.contains("unknown command") {
+                expectsNoShapeSupport = false
+            } else {
+                errorMessage = text
+            }
+        }
         switch line.message {
         case .status, .tensionPlot: break   // shown as numbers and chart, not logged
         default: append(line.raw)
@@ -143,11 +151,17 @@ public final class WinderViewModel: ObservableObject {
             "rpm \(rpm)",
             "turns \(turns)",
             "space \(String(format: "%.3f", spaceMM))",
+            shape.command,
         ]
+        let flat = shape.kind == .flat
         for command in settings {
             append("> " + command)
+            expectsNoShapeSupport = flat && command == "shape flat"
             do {
                 _ = try await connection.request(command)
+                expectsNoShapeSupport = false
+            } catch WinderError.device(let text) where flat && command == "shape flat" && text.contains("unknown command") {
+                // Firmware without shapes can only wind flat, which is what was asked for.
             } catch {
                 errorMessage = "Not started: \(command) failed (\(error))"
                 return

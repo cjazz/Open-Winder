@@ -3,7 +3,7 @@ import Foundation
 /// A stand-in for the winder that speaks the firmware's text protocol, for building and testing the app
 /// without hardware.
 ///
-/// It implements a small subset: `dir`, `rpm`, `turns`, `space`, `defcal`, `start`, `pause`, `resume`,
+/// It implements a small subset: `dir`, `rpm`, `turns`, `space`, `shape`, `defcal`, `start`, `pause`, `resume`,
 /// `stop`, `stat`, `help`. Reply wording and the STATUS line follow the firmware, but the behaviour is an
 /// approximation: refine it from real transcripts recorded with `owterm monitor --log`. Commands outside
 /// the subset get `ERR simulator: command not implemented`, which the real firmware never prints.
@@ -139,6 +139,15 @@ public final class SimulatedWinderTransport: WinderTransport, @unchecked Sendabl
             guard let mm = Double(arg), mm >= 0 else { return emit("ERR space invalid") }
             model.spaceMicrons = Int((mm * 1000).rounded()); model.haveSpace = true
             emit("OK space=\(String(format: "%.3f", mm))")
+        case "shape":
+            let numbers = words.dropFirst(2).map { Int($0) }
+            let valid = arg == "flat" && numbers.isEmpty
+                || ["hump", "ends"].contains(arg) && (1...2).contains(numbers.count)
+                && numbers[0].map { (0...200).contains($0) } == true
+                && (numbers.count == 1 || numbers[1].map { (20...80).contains($0) } == true)
+            guard valid else { return emit("ERR use: shape flat | shape <hump|ends> <0-200> [peak 20-80]") }
+            emit(arg == "flat" ? "OK shape=flat"
+                 : "OK shape=\(arg) amount=\(words[2]) peak=\(words.count > 3 ? words[3] : "50")")
         case "defcal":
             if model.state.isMoving { return emit("ERR cannot start defcal while machine is moving/calibrating") }
             model.rpm = 500; model.spaceMicrons = 1000

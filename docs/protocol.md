@@ -16,7 +16,8 @@ ASCII text protocol over USB serial and Serial1, unchanged across the patched fi
 | `clearsaved` | Forget the stored settings; `defcal` / `reset` use the code constants again |
 | `rezero` | New tension zero, keeping the tare scale |
 | `recipes` | List built-in and saved pickup recipes |
-| `recipe <name>` | Load a recipe: dir, rpm, turns, space, chaos, taps |
+| `recipe <name>` | Load a recipe: dir, rpm, turns, space, chaos, shape, taps |
+| `shape flat` / `shape <hump\|ends> <0-200> [peak 20-80]` | Coil buildup shape; replies `OK shape=...` |
 | `saverecipe <name>` / `delrecipe <name>` | Store the current job as a recipe (8 EEPROM slots) / remove one |
 | `wire <41-44> [pe\|poly\|sf\|hf]` | Set `space` to the wire's typical outside diameter |
 

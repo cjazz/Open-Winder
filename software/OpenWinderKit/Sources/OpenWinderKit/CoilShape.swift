@@ -43,14 +43,20 @@ public struct CoilShape: Equatable, Sendable {
         return 1 + amountPercent / 100 * (kind == .hump ? bump : 1 - bump)
     }
 
-    /// Average of `weight` over the width.
+    /// Average of `weight` over the width. The bump averages 0.5 wherever the peak is.
     public var meanWeight: Double {
-        let samples = 1000
-        return (0..<samples).reduce(0) { $0 + weight(at: (Double($1) + 0.5) / Double(samples)) } / Double(samples)
+        kind == .flat ? 1 : 1 + amountPercent / 200
     }
 
-    /// Multiplier for the base traverse pitch at each position. The firmware will
-    /// need this same function to wind the shape.
+    /// The firmware command that selects this shape, with whole percentages.
+    public var command: String {
+        guard kind != .flat else { return "shape flat" }
+        let name = kind == .hump ? "hump" : "ends"
+        return "shape \(name) \(Int(amountPercent.rounded())) \(Int((peak * 100).rounded()))"
+    }
+
+    /// Multiplier for the base traverse pitch at each position. `shapePitchScale`
+    /// in the firmware is the same function: change them together.
     public func pitchScale(at x: Double, meanWeight: Double) -> Double {
         meanWeight / weight(at: x)
     }

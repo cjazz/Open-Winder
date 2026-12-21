@@ -341,6 +341,11 @@ struct Config {
   // drifting toward TOP (the counter fell behind the carriage). 0 turns = off.
   int32_t  driftCompSteps = 0;
   uint32_t driftCompTurns = 0;
+
+  // Coil buildup shape (see shapePitchScale).
+  uint8_t  shapeKind = 0;      // SHAPE_FLAT / SHAPE_HUMP / SHAPE_ENDS
+  uint8_t  shapePct = 30;      // how much more wire the thickest part gets, 0-200 %
+  uint8_t  shapePeakPct = 50;  // hump peak (ends: thinnest point), % of width from BOTTOM
 };
 
 struct SetupFlags {
@@ -502,6 +507,34 @@ static constexpr int      SAVED_EEPROM_ADDR  = 0;
 static_assert(sizeof(SavedSettings) <= 1024, "SavedSettings must fit comfortably in the Teensy 4.1 EEPROM (4284 bytes)");
 
 // -----------------------------------------------------------------------------
+// Coil buildup shape. A shape only varies the traverse pitch across the window:
+// slower where the coil should be thicker. A pass takes the same number of turns
+// as a flat one, so it adds no reversals.
+//
+// Shapes are stored in their own records so that settings and recipes saved by
+// earlier firmware stay valid. owner is the CRC of the record a shape belongs to,
+// so a shape left behind by a deleted or rewritten record is never applied.
+// -----------------------------------------------------------------------------
+static constexpr uint8_t SHAPE_FLAT     = 0;
+static constexpr uint8_t SHAPE_HUMP     = 1;
+static constexpr uint8_t SHAPE_ENDS     = 2;
+static constexpr uint8_t SHAPE_PCT_MAX  = 200;
+static constexpr uint8_t SHAPE_PEAK_MIN = 20;
+static constexpr uint8_t SHAPE_PEAK_MAX = 80;
+
+struct ShapeRecord {
+  uint32_t magic;
+  uint32_t owner;
+  uint8_t  kind;
+  uint8_t  pct;
+  uint8_t  peakPct;
+  uint8_t  reserved;
+  uint32_t crc;            // CRC-32 of every byte before this field
+};
+static constexpr uint32_t SHAPE_MAGIC       = 0x3148574Fu;  // "OWH1"
+static constexpr int      SHAPE_EEPROM_ADDR = 1600;         // [0] saved settings, [1..] recipe slots
+
+// -----------------------------------------------------------------------------
 // Pickup recipes: named job presets (dir / rpm / turns / space / chaos / taps).
 // Built-ins are rough STARTING POINTS for common bass pickups, not factory specs:
 // adjust turns to your bobbin, wire and target DC resistance, then saverecipe.
@@ -555,6 +588,8 @@ static constexpr int      RECIPE_EEPROM_ADDR = 1024;
 static constexpr uint8_t  RECIPE_SLOTS       = 8;
 static_assert(SAVED_EEPROM_ADDR + (int)sizeof(SavedSettings) <= RECIPE_EEPROM_ADDR, "recipes overlap saved settings");
 static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= E2END + 1, "recipe slots do not fit in EEPROM");
+static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= SHAPE_EEPROM_ADDR, "shape records overlap recipes");
+static_assert(SHAPE_EEPROM_ADDR + (1 + RECIPE_SLOTS) * (int)sizeof(ShapeRecord) <= E2END + 1, "shape records do not fit in EEPROM");
 
 struct ChaosEntropyInfo {
   uint32_t seedMicros = 0;
@@ -1664,6 +1699,70 @@ uint32_t crc32Bytes(const void* data, size_t n) {
   return ~crc;
 }
 
+// Multiplier for the traverse pitch at x (0 = BOTTOM, 1 = TOP). Same math as
+// CoilShape in software/OpenWinderKit. The bump is 0 at both ends and 1 at the
+// peak and averages 0.5 for any peak, so the mean weight is 1 + amount / 2.
+float shapePitchScale(uint8_t kind, uint8_t pct, uint8_t peakPct, float x) {
+  if (kind == SHAPE_FLAT || pct == 0) return 1.0f;
+  x = constrain(x, 0.0f, 1.0f);
+  float peak = (float)peakPct / 100.0f;
+  float u = (x < peak) ? x / (2.0f * peak) : 0.5f + (x - peak) / (2.0f * (1.0f - peak));
+  float bump = sinf(3.14159265f * u);
+  bump *= bump;
+  float amount = (float)pct / 100.0f;
+  float weight = 1.0f + amount * ((kind == SHAPE_HUMP) ? bump : 1.0f - bump);
+  return (1.0f + amount * 0.5f) / weight;
+}
+
+const char* shapeName(uint8_t kind) {
+  return kind == SHAPE_HUMP ? "hump" : kind == SHAPE_ENDS ? "ends" : "flat";
+}
+
+void printShape(uint8_t kind, uint8_t pct, uint8_t peakPct) {
+  Serial.print(" shape="); Serial.print(shapeName(kind));
+  if (kind == SHAPE_FLAT) return;
+  Serial.print(" amount="); Serial.print(pct);
+  Serial.print(" peak="); Serial.print(peakPct);
+}
+
+int shapeAddr(uint8_t index) { return SHAPE_EEPROM_ADDR + (int)index * (int)sizeof(ShapeRecord); }
+
+// The shape stored for a record, or a flat record if there is none.
+ShapeRecord readShape(uint8_t index, uint32_t owner) {
+  ShapeRecord r;
+  EEPROM.get(shapeAddr(index), r);
+  if (r.magic == SHAPE_MAGIC && r.owner == owner && r.crc == crc32Bytes(&r, offsetof(ShapeRecord, crc)) &&
+      r.kind <= SHAPE_ENDS && r.pct <= SHAPE_PCT_MAX && r.peakPct >= SHAPE_PEAK_MIN && r.peakPct <= SHAPE_PEAK_MAX) {
+    return r;
+  }
+  memset(&r, 0, sizeof(r));
+  r.kind = SHAPE_FLAT;
+  r.pct = Config().shapePct;
+  r.peakPct = Config().shapePeakPct;
+  return r;
+}
+
+bool writeShape(uint8_t index, uint32_t owner) {
+  ShapeRecord r;
+  memset(&r, 0, sizeof(r));
+  r.magic = SHAPE_MAGIC;
+  r.owner = owner;
+  r.kind = cfg.shapeKind;
+  r.pct = cfg.shapePct;
+  r.peakPct = cfg.shapePeakPct;
+  r.crc = crc32Bytes(&r, offsetof(ShapeRecord, crc));
+  EEPROM.put(shapeAddr(index), r);
+  ShapeRecord check;
+  EEPROM.get(shapeAddr(index), check);
+  return memcmp(&check, &r, sizeof(r)) == 0;
+}
+
+void applyShape(const ShapeRecord& r) {
+  cfg.shapeKind = r.kind;
+  cfg.shapePct = r.pct;
+  cfg.shapePeakPct = r.peakPct;
+}
+
 uint32_t savedCrc32(const SavedSettings& s) { return crc32Bytes(&s, offsetof(SavedSettings, crc)); }
 
 static constexpr int32_t MAX_SPACE_UM = (int32_t)(((int64_t)TRAV_STEPS_PER_REV * TRAV_STEP_NM) / 1000);
@@ -1719,6 +1818,7 @@ void applySavedJobSettings() {
   normalizeTapConfig(false);
   cfg.driftCompSteps = saved.job.driftCompSteps;
   cfg.driftCompTurns = saved.job.driftCompTurns;
+  applyShape(readShape(0, saved.crc));
 }
 
 void applySavedTensionCalibration() {
@@ -1806,11 +1906,16 @@ void saveSettingsCommand() {
     return;
   }
 
+  if (!writeShape(0, s.crc)) {
+    Serial.println("ERR save failed: shape read-back did not match");
+    return;
+  }
+
   saved = s;
   savedValid = true;
   Serial.println("OK settings saved; they load automatically at power-up");
   Serial.print("  window:  "); Serial.println(windowNote);
-  Serial.println("  job:     dir/rpm/turns/space/taps/driftcomp saved");
+  Serial.println("  job:     dir/rpm/turns/space/shape/taps/driftcomp saved");
   Serial.print("  tension: "); Serial.println(tensionNote);
 }
 
@@ -1846,7 +1951,10 @@ void printSavedSettings() {
     if (i + 1 == saved.job.tapCount) Serial.print("]");
   }
   Serial.print(" driftcomp="); Serial.print(saved.job.driftCompSteps);
-  Serial.print("/"); Serial.println(saved.job.driftCompTurns);
+  Serial.print("/"); Serial.print(saved.job.driftCompTurns);
+  ShapeRecord sh = readShape(0, saved.crc);
+  printShape(sh.kind, sh.pct, sh.peakPct);
+  Serial.println();
   Serial.print("TENSION: ");
   if (saved.tensionValid) {
     Serial.print("zero_raw="); Serial.print(saved.tension.zero);
@@ -1941,7 +2049,9 @@ void printJobSummary() {
   Serial.print(" space="); Serial.print(umToMm(cfg.space_um), 3);
   Serial.print(" chaos="); Serial.print(cfg.chaosEnable ? (int)cfg.chaosPct : 0);
   Serial.print("%/"); Serial.print(cfg.chaosPersistTurns);
-  Serial.print(" taps="); Serial.println(cfg.tapCount);
+  Serial.print(" taps="); Serial.print(cfg.tapCount);
+  printShape(cfg.shapeKind, cfg.shapePct, cfg.shapePeakPct);
+  Serial.println();
 }
 
 void markJobEntered() {
@@ -1971,6 +2081,7 @@ void loadRecipeCommand(const String& name) {
     cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
     cfg.tapCount = 0;
     for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = 0;
+    cfg.shapeKind = SHAPE_FLAT;
     markJobEntered();
     Serial.print("OK recipe "); Serial.print(b->name); Serial.print(" (built-in): "); Serial.println(b->desc);
     Serial.print("  wire "); Serial.print(b->awg); Serial.print(" AWG ");
@@ -1998,6 +2109,7 @@ void loadRecipeCommand(const String& name) {
   cfg.tapCount = r.tapCount;
   for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = r.tapTargets[i];
   normalizeTapConfig(false);
+  applyShape(readShape((uint8_t)(1 + slot), r.crc));
   markJobEntered();
   Serial.print("OK recipe "); Serial.print(r.name); Serial.println(" (saved)");
   printJobSummary();
@@ -2054,6 +2166,10 @@ void saveRecipeCommand(const String& name) {
     Serial.println("ERR saverecipe failed: EEPROM read-back did not match");
     return;
   }
+  if (!writeShape((uint8_t)(1 + slot), r.crc)) {
+    Serial.println("ERR saverecipe failed: shape read-back did not match");
+    return;
+  }
   Serial.print("OK recipe "); Serial.print(r.name);
   Serial.println(replacing ? " updated" : " saved");
   printJobSummary();
@@ -2105,7 +2221,10 @@ void listRecipes() {
     Serial.print(" dir="); Serial.print(dirName(r.winderCW != 0));
     Serial.print(" chaos="); Serial.print(r.chaosEnable ? (int)r.chaosPct : 0);
     Serial.print("%/"); Serial.print(r.chaosPersistTurns);
-    Serial.print(" taps="); Serial.println(r.tapCount);
+    Serial.print(" taps="); Serial.print(r.tapCount);
+    ShapeRecord sh = readShape((uint8_t)(1 + i), r.crc);
+    printShape(sh.kind, sh.pct, sh.peakPct);
+    Serial.println();
   }
   if (used == 0) Serial.println("  none yet: set up a job, then saverecipe <name>");
 }
@@ -2128,6 +2247,36 @@ void wireCommand(const String& awgTok, const String& buildTok) {
   Serial.print(umToMm(w->bareUm), 3);
   Serial.println(" mm)");
   printLayerEstimate();
+}
+
+void shapeCommand(const String& kindTok, const String& pctTok, const String& peakTok) {
+  if (kindTok.length() == 0) {
+    Serial.print("OK");
+    printShape(cfg.shapeKind, cfg.shapePct, cfg.shapePeakPct);
+    Serial.println();
+    return;
+  }
+  if (!recipeChangeAllowed("shape")) return;
+
+  const char* usage = "ERR use: shape flat | shape <hump|ends> <0-200> [peak 20-80]";
+  if (kindTok == "flat" && pctTok.length() == 0) {
+    cfg.shapeKind = SHAPE_FLAT;
+  } else {
+    uint8_t kind = kindTok == "hump" ? SHAPE_HUMP : kindTok == "ends" ? SHAPE_ENDS : SHAPE_FLAT;
+    uint32_t pct = 0;
+    uint32_t peak = 50;
+    if (kind == SHAPE_FLAT || !parseUInt(pctTok, pct) || pct > SHAPE_PCT_MAX ||
+        (peakTok.length() > 0 && (!parseUInt(peakTok, peak) || peak < SHAPE_PEAK_MIN || peak > SHAPE_PEAK_MAX))) {
+      Serial.println(usage);
+      return;
+    }
+    cfg.shapeKind = kind;
+    cfg.shapePct = (uint8_t)pct;
+    cfg.shapePeakPct = (uint8_t)peak;
+  }
+  Serial.print("OK");
+  printShape(cfg.shapeKind, cfg.shapePct, cfg.shapePeakPct);
+  Serial.println();
 }
 
 void clearSavedSettings() {
@@ -2421,12 +2570,23 @@ void handleTraverseDemandOnWinderStep() {
   maybeReverseTraverse();
 
   int32_t baseSpaceUm = getEffectiveSpaceUm();
-  int32_t scaledSpace_um = (int32_t)lroundf((float)baseSpaceUm * getTraverseScale());
-  if (scaledSpace_um < 0) scaledSpace_um = 0;
+  int32_t scaledSpace_nm;
+  if (cfg.shapeKind == SHAPE_FLAT) {
+    scaledSpace_nm = (int32_t)lroundf((float)baseSpaceUm * getTraverseScale()) * 1000;
+  } else {
+    // Nanometres, so that rounding to whole um does not distort the shape at fine pitches.
+    // Positions are taken over the soft window; a mid inset does not move the shape.
+    float x = (float)(traverse.positionSteps - rt.effectiveBottomSteps) /
+              (float)(rt.effectiveTopSteps - rt.effectiveBottomSteps);
+    float nm = (float)baseSpaceUm * 1000.0f * getTraverseScale() *
+               shapePitchScale(cfg.shapeKind, cfg.shapePct, cfg.shapePeakPct, x);
+    scaledSpace_nm = (int32_t)lroundf(min(nm, (float)MAX_SPACE_UM * 1000.0f));
+  }
+  if (scaledSpace_nm < 0) scaledSpace_nm = 0;
 
   // Accumulate in nm: each winder step owes space/WINDER_STEPS_PER_REV of travel, and one
   // traverse step pays TRAV_STEP_NM of it. Exact for a 12.5 um step.
-  rt.traverseDemandNumer += (int64_t)scaledSpace_um * 1000;
+  rt.traverseDemandNumer += (int64_t)scaledSpace_nm;
   const int64_t DEN = (int64_t)WINDER_STEPS_PER_REV * (int64_t)TRAV_STEP_NM;
 
   while (rt.traverseDemandNumer >= DEN) {
@@ -3414,6 +3574,7 @@ void printStatus() {
   Serial.print("CHAOS_ENABLE: "); Serial.println(cfg.chaosEnable ? 1 : 0);
   Serial.print("CHAOS_PCT: "); Serial.println(cfg.chaosPct);
   Serial.print("CHAOS_PERSIST_TURNS: "); Serial.println(cfg.chaosPersistTurns);
+  Serial.print("SHAPE:"); printShape(cfg.shapeKind, cfg.shapePct, cfg.shapePeakPct); Serial.println();
   Serial.print("DRIFTCOMP_STEPS: "); Serial.println(cfg.driftCompSteps);
   Serial.print("DRIFTCOMP_TURNS: "); Serial.println(cfg.driftCompTurns);
 
@@ -3614,8 +3775,9 @@ void printHelp() {
   Serial.println("  tdrop on|off              // enable/disable adaptive tension-drop fault");
   Serial.println();
   Serial.println("[PICKUP RECIPES]");
+  Serial.println("  shape flat|hump|ends [amount 0-200] [peak 20-80]  // coil buildup shape");
   Serial.println("  recipes                   // list built-in and saved recipes");
-  Serial.println("  recipe <name>             // load dir/rpm/turns/space/chaos/taps (after defcal)");
+  Serial.println("  recipe <name>             // load dir/rpm/turns/space/chaos/shape/taps (after defcal)");
   Serial.println("  saverecipe <name>         // store the current job under a name (8 slots)");
   Serial.println("  delrecipe <name>");
   Serial.println("  wire <41-44> [pe|hf]      // set space to the wire's typical outside diameter");
@@ -3696,6 +3858,13 @@ void processCommand(String line) {
   if (cmd == "recipe") { loadRecipeCommand(nextToken(lower, pos)); return; }
   if (cmd == "saverecipe") { saveRecipeCommand(nextToken(lower, pos)); return; }
   if (cmd == "delrecipe") { deleteRecipeCommand(nextToken(lower, pos)); return; }
+  if (cmd == "shape") {
+    String kindTok = nextToken(lower, pos);
+    String pctTok = nextToken(lower, pos);
+    String peakTok = nextToken(lower, pos);
+    shapeCommand(kindTok, pctTok, peakTok);
+    return;
+  }
   if (cmd == "wire") {
     String awgTok = nextToken(lower, pos);
     String buildTok = nextToken(lower, pos);

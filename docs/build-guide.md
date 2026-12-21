@@ -444,6 +444,7 @@ The firmware has 51 commands plus a few aliases, all typed into the Serial Monit
 | `softpct <0–100>` | Pitch inside the soft zone, as a % of `space`. The pitch tapers in a straight line down to this value approaching each end and back up leaving it. 100 = off | 40 |
 | `chaos <pct> <turns>` | Adds a random offset of up to ±pct % of `space` to the pitch, holds it for `<turns>` turns, then picks a new one. pct 0 = off | 19 %, 17 turns |
 | `chaosoff` / `chaoson` | Turns chaos off, or back on at the last settings | On |
+| `shape flat` / `shape <hump\|ends> <0–200> [peak 20–80]` | Coil buildup shape (see below). `shape` alone prints the current one. Refused while moving or with a wind paused | `flat` |
 | `mid <mm> <turns>` | Narrows the window by `<mm>` at both ends for the next `<turns>` turns. Immediate if a wind is running or paused; otherwise applied at the next `start` | Off |
 | `midclear` | Cancels `mid` | — |
 | `driftcomp <steps> <turns>` | Corrects the carriage position count by `<steps>`, one step at a time, spread over every `<turns>` turns. Positive = the wind was creeping toward TOP. Use the `RECAL_DRIFT` suggestion | Off |
@@ -484,12 +485,18 @@ At a tap the spindle brakes early so it stops on the exact count, and the state 
 | `clearcalprofile` | Any | Clears the in-memory profile; `defcal` reloads it from the code |
 | `importcal`, `applycalprofile` | — | Disabled; reply `ERR` |
 
+### Coil shape
+
+`shape` changes how the coil builds up across the window by slowing the traverse where it should be thicker. `hump` is thickest at `peak`; `ends` is thinnest there and thickest at both ends. `peak` is a percentage of the window measured from BOTTOM (default 50). The amount is how much more wire the thickest part gets than the thinnest: `shape hump 30` puts 30 % more at the peak than at the ends.
+
+A pass takes the same number of turns as a flat one, so a shape adds no reversals. It combines with the soft zone and chaos, and is measured over the soft window, so `mid` does not move it. It has no effect without a valid window. The shape is stored by `save` and `saverecipe`; loading a built-in recipe sets it to `flat`. It has not been tried on a machine yet, so compare a shaped coil with a flat one using calipers.
+
 ### Pickup recipes
 
 | Command | What it does |
 | --- | --- |
 | `recipes` | Lists the built-in recipes and the ones you saved |
-| `recipe <name>` | Loads `dir`, `rpm`, `turns`, `space`, chaos and taps, and marks the required settings entered. Refused while moving or with a wind paused |
+| `recipe <name>` | Loads `dir`, `rpm`, `turns`, `space`, chaos, shape and taps, and marks the required settings entered. Refused while moving or with a wind paused |
 | `saverecipe <name>` | Stores the current job under a name (1–15 characters: a–z, 0–9, `-`, `_`). 8 slots; saving an existing name replaces it |
 | `delrecipe <name>` | Removes a saved recipe |
 | `wire <41–44> [pe\|poly\|sf\|hf]` | Sets `space` to the wire's typical outside diameter. `pe`, `poly` and `sf` are single build (the default); `hf` is heavy formvar. With a valid window it also prints turns per layer |

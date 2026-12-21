@@ -164,6 +164,9 @@ public struct ContentView: View {
                 .padding(8)
             }
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            .onAppear {
+                if let id = model.log.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+            }
             .onChange(of: model.log.last?.id) { id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
             }
