@@ -27,6 +27,28 @@ import Testing
         #expect(shape.amountPercent == 0)
     }
 
+    @Test func commandsMatchTheFirmwareSyntax() {
+        #expect(CoilShape().command == "shape flat")
+        #expect(CoilShape(kind: .hump, amountPercent: 30.4, peak: 0.5).command == "shape hump 30 50")
+        #expect(CoilShape(kind: .heavyEnds, amountPercent: 127.6, peak: 0.71).command == "shape ends 128 71")
+    }
+
+    @Test func meanWeightIsTheAverageWeight() {
+        for kind in CoilShape.Kind.allCases {
+            let shape = CoilShape(kind: kind, amountPercent: 140, peak: 0.25)
+            let average = (0..<10_000).reduce(0) { $0 + shape.weight(at: (Double($1) + 0.5) / 10_000) } / 10_000
+            #expect(abs(average - shape.meanWeight) < 1e-6)
+        }
+    }
+
+    /// Values produced by the firmware's `shapePitchScale`, run on a Mac.
+    @Test func pitchScaleMatchesTheFirmware() {
+        let shape = CoilShape(kind: .hump, amountPercent: 200, peak: 0.2)
+        for (x, expected) in [(0.0, 2.0), (0.5, 0.83939), (1.0, 2.0)] {
+            #expect(abs(shape.pitchScale(at: x, meanWeight: shape.meanWeight) - expected) < 1e-4)
+        }
+    }
+
     @Test func humpIsThickestAtItsPeak() {
         let coil = preview(CoilShape(kind: .hump, amountPercent: 80, peak: 0.7))
         let thickest = coil.points.max { $0.buildMM < $1.buildMM }!

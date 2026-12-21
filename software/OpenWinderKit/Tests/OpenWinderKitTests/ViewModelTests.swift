@@ -103,6 +103,37 @@ struct ViewModelTests {
         await model.disconnect()
     }
 
+    @Test func startSendsTheShapeBeforeStart() async throws {
+        let model = WinderViewModel()
+        await model.connect(transport: SimulatedWinderTransport(), name: "test")
+        await model.calibrate()
+        try await wait { model.dashboard.canStart }
+        model.shape = CoilShape(kind: .heavyEnds, amountPercent: 80, peak: 0.6)
+        await model.start()
+        try await wait { model.dashboard.state == .runningAuto }
+        let sent = model.log.map(\.text).filter { $0.hasPrefix("> ") }
+        #expect(sent.suffix(2) == ["> shape ends 80 60", "> start"])
+        await model.disconnect()
+    }
+
+    @Test(arguments: [CoilShape.Kind.flat, .hump])
+    func firmwareWithoutShapesStartsOnlyAFlatCoil(kind: CoilShape.Kind) async throws {
+        let transport = SilentTransport()
+        let model = WinderViewModel()
+        await model.connect(transport: transport, name: "test")
+        model.shape = CoilShape(kind: kind)
+        let starting = Task { await model.start() }
+        for (index, reply) in ["OK", "OK", "OK", "OK", "ERR unknown command"].enumerated() {
+            try await wait { transport.sent.count == index + 1 }
+            transport.deliver(reply + "\n")
+        }
+        await starting.value
+        let started = transport.sent.last == Data("start\n".utf8)
+        #expect(started == (kind == .flat))
+        #expect((model.errorMessage == nil) == (kind == .flat))
+        await model.disconnect()
+    }
+
     @Test func droppedLinkIsReportedAsLost() async throws {
         let transport = SilentTransport()
         let model = WinderViewModel()

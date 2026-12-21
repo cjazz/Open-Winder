@@ -1,5 +1,11 @@
 # Firmware Changelog
 
+## Coil shape -- 2026-12-21 (unreleased, on top of pickup recipes)
+- `shape flat | hump <0-200> [peak] | ends <0-200> [peak]` varies the traverse pitch across the window so the coil builds thicker in the middle or at the ends. A pass takes the same number of turns as a flat one. Combines with the soft zone and chaos.
+- `save` and `saverecipe` store the shape, in separate records so that settings and recipes saved earlier stay valid and load as `flat`. `stat`, `saved` and `recipes` show it.
+- `flat` winds as before.
+- Compiles clean for Teensy 4.1 (Teensy core 1.62.0, all warnings on). Stepping simulated off-board. Not yet confirmed on the machine.
+
 ## Pickup recipes -- 2026-11-29 (unreleased, on top of saved settings)
 - `recipe <name>` loads a job preset (dir, rpm, turns, space, chaos, taps) and marks the four required settings entered. Built-ins: `pbass`, `pbass-rw`, `jbass-neck`, `jbass-bridge` (42 AWG single build, 400 rpm). Their turn counts are rough starting points, not factory specs.
 - `saverecipe <name>` stores the current job in one of 8 EEPROM slots; `delrecipe <name>` removes one; `recipes` lists built-in and saved recipes.
