@@ -5,6 +5,10 @@ import OpenWinderKit
 public struct ContentView: View {
     @StateObject private var model = WinderViewModel()
 
+    @State private var tab = Tab.monitor
+
+    private enum Tab { case monitor, shape }
+
     public init() {}
 
     public var body: some View {
@@ -13,10 +17,20 @@ public struct ContentView: View {
             Divider()
             VStack(alignment: .leading, spacing: 16) {
                 banner
+                Picker("View", selection: $tab) {
+                    Text("Monitor").tag(Tab.monitor)
+                    Text("Coil shape").tag(Tab.shape)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
                 statusHeader
-                tiles
-                tensionChart
-                logView
+                if tab == .monitor {
+                    tiles
+                    tensionChart
+                    logView
+                } else {
+                    CoilShapeView(model: model)
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
