@@ -24,6 +24,11 @@ public final class WinderViewModel: ObservableObject {
     @Published public private(set) var isStarting = false
     @Published public var selectedPort = simulatorPort
     @Published public var errorMessage: String?
+    /// How fast the simulator runs compared with a real winder. No effect on a serial port.
+    @Published public var simulatorSpeed = 1.0 {
+        didSet { simulator?.speed = simulatorSpeed }
+    }
+    private var simulator: SimulatedWinderTransport?
 
     @Published public var clockwise = true
     @Published public var rpm = 500
@@ -57,8 +62,10 @@ public final class WinderViewModel: ObservableObject {
         do {
             let transport: any WinderTransport
             if port == Self.simulatorPort {
-                let simulator = SimulatedWinderTransport()
+                let simulator = SimulatedWinderTransport(motion: .realistic)
+                simulator.speed = simulatorSpeed
                 simulator.startTicking()
+                self.simulator = simulator
                 transport = simulator
             } else {
                 transport = try SerialTransport(path: port)
