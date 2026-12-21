@@ -30,6 +30,11 @@ public final class WinderViewModel: ObservableObject {
     @Published public var turns = 8000
     @Published public var spaceMM = 0.071
 
+    // Coil shape preview. Not sent to the winder.
+    @Published public var shape = CoilShape()
+    @Published public var coilWidthMM = 10.0
+    @Published public var wireMM = 0.071
+
     public var isConnected: Bool { if case .connected = link { true } else { false } }
 
     private var connection: WinderConnection?

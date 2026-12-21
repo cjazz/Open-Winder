@@ -70,6 +70,14 @@ Pick **Simulator** (or a serial port), then **Connect**, **Calibrate (defcal)** 
 - The state is unknown right after connecting to a real winder until it prints something that reveals it; Calibrate is available then, so check the machine is idle first.
 - The bundle is unsigned and not sandboxed, for local use.
 
+### Coil shape (preview only)
+
+The **Coil shape** tab designs how the coil builds up across the bobbin: flat, hump or heavy ends, with an amount and a peak (or thinnest) position. It draws the predicted side view from the job's turns and space plus a winding width and wire diameter you enter.
+
+Nothing on this tab is sent to the winder: the firmware can't wind shapes yet, so Start winds a flat coil. The preview shows where turns land, not how the wire settles, and leaves out soft zones and chaos.
+
+A shape changes only the traverse pitch (`CoilShape.pitchScale`), so it adds no extra reversals.
+
 `OpenWinderUI` holds the view (`ContentView`), its `WinderViewModel` and the `Dashboard` state built from the winder's lines.
 
 ## `owterm`: a terminal and transcript recorder
@@ -90,7 +98,7 @@ swift run owterm monitor sim                    # try it against the simulator, 
 swift test
 ```
 
-42 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal. None of them need hardware.
+48 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, and the coil shape math. None of them need hardware.
 
 ## Next steps
 
