@@ -41,7 +41,7 @@ public struct ContentView: View {
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 860, minHeight: 620)
+        .frame(minWidth: 860, minHeight: 690)
         .task { model.refreshPorts() }
     }
 
@@ -57,6 +57,13 @@ public struct ContentView: View {
                         Task { model.isConnected ? await model.disconnect() : await model.connect() }
                     }
                     Button("Rescan") { model.refreshPorts() }.disabled(model.isConnected)
+                }
+                if model.selectedPort == WinderViewModel.simulatorPort {
+                    Picker("Sim speed", selection: $model.simulatorSpeed) {
+                        Text("1×").tag(1.0)
+                        Text("10×").tag(10.0)
+                    }
+                    .pickerStyle(.segmented)
                 }
             }
             Section("Job") {

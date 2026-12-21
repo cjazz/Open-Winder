@@ -13,7 +13,7 @@ It has no dependencies beyond Apple's frameworks. Requires macOS 13+ and Swift 6
 | `WinderTransport` | A byte link: `incoming` (an `AsyncStream<Data>`), `send`, `close`. Everything above works on any transport |
 | `SerialTransport` | A real serial port (termios, raw 8N1, 115200). Opened exclusively, so the Arduino Serial Monitor cannot hold the port at the same time |
 | `SerialPortDiscovery` | Lists `/dev/cu.usbmodem*` and `/dev/cu.usbserial*` devices |
-| `SimulatedWinderTransport` | A fake winder that speaks the text protocol (`dir`, `rpm`, `turns`, `space`, `shape`, `defcal`, `start`, `pause`, `resume`, `stop`, `stat`, `help`), with time advanced by `tick()` or `startTicking()` |
+| `SimulatedWinderTransport` | A fake winder that speaks the text protocol (`dir`, `rpm`, `turns`, `space`, `shape`, `defcal`, `start`, `pause`, `resume`, `stop`, `stat`, `help`), with time advanced by `tick()` or `startTicking()`; see below |
 | `LineFramer` | Splits bytes into lines (LF or CRLF), replaces bad UTF-8, caps line length |
 | `WinderParser` | Classifies a line as `ok`, `error`, `status`, `tensionPlot`, `event` (`RECAL_DRIFT`, `FAULTSNAP`) or `info` |
 | `WinderStatus` | The `STATUS …` line as typed fields (state, turns, rpm, traverse position, limits, tension) |
@@ -55,6 +55,19 @@ let winder = WinderConnection(transport: sim)
 - **Disconnects:** `lines()` streams finish and `isConnected` turns false. A winder that loses its USB link keeps winding, so show a clear "disconnected" state in the UI. Never make stopping the machine depend on the link.
 - **DTR:** the Teensy only talks while the host holds DTR. macOS asserts it when the port opens.
 - **App Sandbox:** a sandboxed app needs the `com.apple.security.device.serial` entitlement to open the port.
+
+## The simulator
+
+`SimulatedWinderTransport(motion: .realistic)`, which the app uses, behaves roughly like the winder over time:
+
+- The spindle ramps at 75 rpm per second, so pause and stop take effect once it has stopped.
+- Calibration takes 40 seconds (an estimate), and Start first moves the carriage to the bottom.
+- It recalibrates every 2,000 turns.
+- The traverse sweeps a 10 mm window with the firmware's default soft zone and chaos, and the selected shape.
+
+The **Sim speed** control runs it at 1× or 10×. At 1×, 8,000 turns at 500 rpm takes a little over 16 minutes. Tension readings are made up, and there are no taps or faults. The timing has not been compared with a real machine.
+
+`Motion.instant`, the default elsewhere (`owterm`, most tests), skips the ramps and waiting.
 
 ## The app
 
@@ -110,7 +123,7 @@ swift run owterm monitor sim                    # try it against the simulator, 
 swift test
 ```
 
-63 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, the coil shape math, and pattern recording and files. None of them need hardware.
+69 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, the coil shape math, and pattern recording and files. None of them need hardware.
 
 ## Next steps
 
