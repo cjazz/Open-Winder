@@ -6,8 +6,9 @@ public struct ContentView: View {
     @StateObject private var model = WinderViewModel()
 
     @State private var tab = Tab.monitor
+    @StateObject private var capture = CaptureModel()
 
-    private enum Tab { case monitor, shape }
+    private enum Tab { case monitor, shape, capture }
 
     public init() {}
 
@@ -20,16 +21,21 @@ public struct ContentView: View {
                 Picker("View", selection: $tab) {
                     Text("Monitor").tag(Tab.monitor)
                     Text("Coil shape").tag(Tab.shape)
+                    Text("Capture").tag(Tab.capture)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                statusHeader
-                if tab == .monitor {
+                // The other tabs need the room, but must not hide a fault.
+                if tab != .capture || model.dashboard.state?.isFault == true { statusHeader }
+                switch tab {
+                case .monitor:
                     tiles
                     tensionChart
                     logView
-                } else {
+                case .shape:
                     CoilShapeView(model: model)
+                case .capture:
+                    CaptureView(model: model, capture: capture)
                 }
             }
             .padding(20)
