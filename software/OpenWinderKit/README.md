@@ -78,6 +78,18 @@ The **Coil shape** tab designs how the coil builds up across the bobbin: flat, h
 
 `CoilShape.pitchScale` and `shapePitchScale` in the firmware are the same function; change them together.
 
+### Trackpad capture
+
+The **Capture** tab records your own traverse movement. Drag side to side on the pad: while you hold, turns count at the job's RPM, and the guide follows your finger at up to 2.5 mm per turn (at the winding width set on the Coil shape tab). Lifting pauses; the next drag carries on. A minute at 500 RPM is 500 turns.
+
+It shows the newest part of the trace, turns per pass, turnaround positions, how many reversals the pattern would cause over the job, and the predicted coil. The job is filled by playing the recording forwards then backwards, repeating, so it never jumps. **Save…** and **Open…** use a JSON file holding one position (0 = bottom, 1 = top) per turn:
+
+```json
+{"version": 1, "positions": [0.1, 0.22, 0.35]}
+```
+
+Nothing on this tab is sent to the winder. Playback needs firmware support and should wait until the machine has passed a fast-reversing drift test, as hand patterns reverse far more often than even layering.
+
 `OpenWinderUI` holds the view (`ContentView`), its `WinderViewModel` and the `Dashboard` state built from the winder's lines.
 
 ## `owterm`: a terminal and transcript recorder
@@ -98,7 +110,7 @@ swift run owterm monitor sim                    # try it against the simulator, 
 swift test
 ```
 
-53 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, and the coil shape math. None of them need hardware.
+63 tests: framing, parsing, the connection and view model against the simulator, and the serial layer against a pseudo-terminal, the coil shape math, and pattern recording and files. None of them need hardware.
 
 ## Next steps
 

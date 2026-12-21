@@ -36,8 +36,9 @@ public struct CoilPreview: Equatable, Sendable {
         }
     }
 
-    /// Stacks one turn of wire at each position. Also works for recorded patterns.
-    public init(positions: [Double], widthMM: Double, wireMM: Double, slices: Int = 40) {
+    /// Stacks wire at each position, `samplesPerTurn` positions making one turn.
+    public init(positions: [Double], widthMM: Double, wireMM: Double, slices: Int = 40,
+                samplesPerTurn: Int = 1) {
         guard !positions.isEmpty, widthMM > 0, wireMM > 0, slices > 0 else {
             points = []
             return
@@ -51,8 +52,19 @@ public struct CoilPreview: Equatable, Sendable {
         points = counts.enumerated().map {
             Point(id: $0.offset,
                   positionMM: (Double($0.offset) + 0.5) * sliceMM,
-                  buildMM: Double($0.element) * wireMM * wireMM / sliceMM)
+                  buildMM: Double($0.element) / Double(samplesPerTurn) * wireMM * wireMM / sliceMM)
         }
+    }
+
+    /// A recorded pattern wound for a whole job. Each turn is spread along the path
+    /// the guide travels during it, as fast passes cross several slices per turn.
+    public init(pattern: TraversePattern, turns: Int, widthMM: Double, wireMM: Double) {
+        let path = turns > 0 ? pattern.positions(forTurns: min(turns, Self.maxTurns) + 1) : []
+        let samples = 10
+        let spread = zip(path, path.dropFirst()).flatMap { from, to in
+            (0..<samples).map { from + (to - from) * (Double($0) + 0.5) / Double(samples) }
+        }
+        self.init(positions: spread, widthMM: widthMM, wireMM: wireMM, samplesPerTurn: samples)
     }
 
     public init(shape: CoilShape, turns: Int, widthMM: Double, spaceMM: Double, wireMM: Double) {

@@ -19,7 +19,7 @@ struct CoilShapeView: View {
                     .foregroundStyle(.red)
             } else {
                 Text("Side view (mm)").font(.headline)
-                chart(coil, flat: flat)
+                CoilChart(coil: coil, flat: flat, widthMM: model.coilWidthMM)
                 Text(String(format: "Build per side: %.2f mm thickest, %.2f mm thinnest (flat: %.2f mm)",
                             coil.maxBuildMM, coil.minBuildMM, flat.maxBuildMM))
                     .monospacedDigit()
@@ -66,33 +66,5 @@ struct CoilShapeView: View {
             Text(text).monospacedDigit().frame(width: 130, alignment: .trailing)
         }
         .disabled(model.shape.kind == .flat)
-    }
-
-    /// The coil from the side: wire build mirrored above and below the bobbin core.
-    private func chart(_ coil: CoilPreview, flat: CoilPreview) -> some View {
-        let core = 1.0
-        return Chart {
-            RectangleMark(xStart: .value("Position", 0), xEnd: .value("Position", model.coilWidthMM),
-                          yStart: .value("Height", -core), yEnd: .value("Height", core))
-                .foregroundStyle(.gray.opacity(0.35))
-            ForEach([1.0, -1.0], id: \.self) { side in
-                ForEach(coil.points) { point in
-                    AreaMark(x: .value("Position", point.positionMM),
-                             yStart: .value("Height", side * core),
-                             yEnd: .value("Height", side * (core + point.buildMM)),
-                             series: .value("Side", side > 0 ? "top" : "bottom"))
-                        .foregroundStyle(Color(red: 0.76, green: 0.45, blue: 0.24))
-                }
-                ForEach(flat.points) { point in
-                    LineMark(x: .value("Position", point.positionMM),
-                             y: .value("Height", side * (core + point.buildMM)),
-                             series: .value("Side", side > 0 ? "flat top" : "flat bottom"))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .chartXScale(domain: 0...max(model.coilWidthMM, 0.1))
-        .frame(minHeight: 180, maxHeight: 260)
     }
 }
