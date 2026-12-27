@@ -103,6 +103,39 @@ struct ViewModelTests {
         await model.disconnect()
     }
 
+    private struct Extra: WinderExtension {
+        let skipIfUnknown: Bool
+        func startCommands() -> [StartCommand] { [StartCommand("extra 1", skipIfUnknown: skipIfUnknown)] }
+    }
+
+    @Test(arguments: [true, false])
+    func unknownExtensionCommandStopsTheStartUnlessItMayBeSkipped(skippable: Bool) async throws {
+        let transport = SilentTransport()
+        let model = WinderViewModel(extensions: [Extra(skipIfUnknown: skippable)])
+        await model.connect(transport: transport, name: "test")
+        let starting = Task { await model.start() }
+        for (index, reply) in ["OK", "OK", "OK", "OK", "ERR unknown command"].enumerated() {
+            try await wait { transport.sent.count == index + 1 }
+            transport.deliver(reply + "\n")
+        }
+        await starting.value
+        #expect((transport.sent.last == Data("start\n".utf8)) == skippable)
+        #expect((model.errorMessage == nil) == skippable)
+        await model.disconnect()
+    }
+
+    private struct Echo: SimulatorExtension {
+        func reply(to words: [String]) -> String? { words.first == "extra" ? "OK extra" : nil }
+        func pitchScale(at position: Double) -> Double { 1 }
+    }
+
+    @Test func simulatorAsksItsExtensionAboutOtherCommands() async throws {
+        let connection = WinderConnection(transport: SimulatedWinderTransport(addOn: Echo()))
+        #expect(try await connection.request("extra") == "extra")
+        await #expect(throws: (any Error).self) { try await connection.request("other") }
+        await connection.close()
+    }
+
     @Test func droppedLinkIsReportedAsLost() async throws {
         let transport = SilentTransport()
         let model = WinderViewModel()

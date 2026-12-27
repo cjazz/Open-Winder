@@ -3,9 +3,16 @@ import Charts
 import OpenWinderKit
 
 public struct ContentView: View {
-    @StateObject private var model = WinderViewModel()
+    @StateObject private var model: WinderViewModel
+    @State private var tab = Self.monitor
 
-    public init() {}
+    private static let monitor = "monitor"
+    private let tabs: [ExtensionTab]
+
+    public init(extensions: [any WinderExtension] = []) {
+        _model = StateObject(wrappedValue: WinderViewModel(extensions: extensions))
+        tabs = extensions.flatMap(\.tabs)
+    }
 
     public var body: some View {
         HStack(spacing: 0) {
@@ -13,15 +20,29 @@ public struct ContentView: View {
             Divider()
             VStack(alignment: .leading, spacing: 16) {
                 banner
-                statusHeader
-                tiles
-                tensionChart
-                logView
+                if !tabs.isEmpty {
+                    Picker("View", selection: $tab) {
+                        Text("Monitor").tag(Self.monitor)
+                        ForEach(tabs) { Text($0.title).tag($0.id) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                let extra = tabs.first { $0.id == tab }
+                // Some screens need the room, but must not hide a fault.
+                if extra?.showsStatus != false || model.dashboard.state?.isFault == true { statusHeader }
+                if let extra {
+                    extra.content(model)
+                } else {
+                    tiles
+                    tensionChart
+                    logView
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 860, minHeight: 620)
+        .frame(minWidth: 860, minHeight: 690)
         .task { model.refreshPorts() }
     }
 
@@ -37,6 +58,13 @@ public struct ContentView: View {
                         Task { model.isConnected ? await model.disconnect() : await model.connect() }
                     }
                     Button("Rescan") { model.refreshPorts() }.disabled(model.isConnected)
+                }
+                if model.selectedPort == WinderViewModel.simulatorPort {
+                    Picker("Sim speed", selection: $model.simulatorSpeed) {
+                        Text("1×").tag(1.0)
+                        Text("10×").tag(10.0)
+                    }
+                    .pickerStyle(.segmented)
                 }
             }
             Section("Job") {
@@ -150,6 +178,9 @@ public struct ContentView: View {
                 .padding(8)
             }
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            .onAppear {
+                if let id = model.log.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+            }
             .onChange(of: model.log.last?.id) { id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
             }

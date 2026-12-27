@@ -40,3 +40,7 @@ The built-in turn counts are rough starting points. Adjust them to your bobbin a
 Wiring for every pin used here is in `../../hardware/wiring/open_winder_wiring.csv`.
 
 See `../../docs/bugs-and-fixes.md` for known issues and `../../docs/rebuild-architecture.md` for the planned ISR-based rewrite.
+
+## Local features
+
+If `local_features.h` is present in this folder it is compiled into the sketch; it is ignored by Git. It supplies the `feature...` functions listed beside the include in the sketch: a traverse pitch multiplier, extra serial commands, and storage with saved settings and recipes from EEPROM address 1600 up. Without it they do nothing.

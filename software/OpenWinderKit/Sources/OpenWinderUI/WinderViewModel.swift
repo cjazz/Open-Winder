@@ -24,6 +24,12 @@ public final class WinderViewModel: ObservableObject {
     @Published public private(set) var isStarting = false
     @Published public var selectedPort = simulatorPort
     @Published public var errorMessage: String?
+    /// How fast the simulator runs compared with a real winder. No effect on a serial port.
+    @Published public var simulatorSpeed = 1.0 {
+        didSet { simulator?.speed = simulatorSpeed }
+    }
+    private var simulator: SimulatedWinderTransport?
+    private let extensions: [any WinderExtension]
 
     @Published public var clockwise = true
     @Published public var rpm = 500
@@ -37,7 +43,12 @@ public final class WinderViewModel: ObservableObject {
     private var logCount = 0
     private var stopCount = 0
 
-    public init() {}
+    /// An `ERR unknown command` that is harmless while this is set, and should not be shown.
+    private var expectsUnknownCommand = false
+
+    public init(extensions: [any WinderExtension] = []) {
+        self.extensions = extensions
+    }
 
     public func refreshPorts() {
         ports = [Self.simulatorPort] + SerialPortDiscovery.candidatePorts()
@@ -50,8 +61,11 @@ public final class WinderViewModel: ObservableObject {
         do {
             let transport: any WinderTransport
             if port == Self.simulatorPort {
-                let simulator = SimulatedWinderTransport()
+                let simulator = SimulatedWinderTransport(motion: .realistic,
+                                                         addOn: extensions.lazy.compactMap(\.simulator).first)
+                simulator.speed = simulatorSpeed
                 simulator.startTicking()
+                self.simulator = simulator
                 transport = simulator
             } else {
                 transport = try SerialTransport(path: port)
@@ -88,7 +102,13 @@ public final class WinderViewModel: ObservableObject {
 
     private func receive(_ line: ReceivedLine) {
         dashboard.apply(line.message)
-        if case .error(let text) = line.message { errorMessage = text }
+        if case .error(let text) = line.message {
+            if expectsUnknownCommand && text.contains("unknown command") {
+                expectsUnknownCommand = false
+            } else {
+                errorMessage = text
+            }
+        }
         switch line.message {
         case .status, .tensionPlot: break   // shown as numbers and chart, not logged
         default: append(line.raw)
@@ -133,16 +153,22 @@ public final class WinderViewModel: ObservableObject {
         defer { isStarting = false }
         errorMessage = nil
         let stopsBefore = stopCount
-        let settings = [
+        let job = [
             "dir \(clockwise ? "cw" : "ccw")",
             "rpm \(rpm)",
             "turns \(turns)",
             "space \(String(format: "%.3f", spaceMM))",
         ]
-        for command in settings {
+        let settings = job.map { StartCommand($0) } + extensions.flatMap { $0.startCommands() }
+        for setting in settings {
+            let command = setting.text
             append("> " + command)
+            expectsUnknownCommand = setting.skipIfUnknown
             do {
                 _ = try await connection.request(command)
+                expectsUnknownCommand = false
+            } catch WinderError.device(let text) where setting.skipIfUnknown && text.contains("unknown command") {
+                // Firmware without this command; what was asked for is what it does anyway.
             } catch {
                 errorMessage = "Not started: \(command) failed (\(error))"
                 return

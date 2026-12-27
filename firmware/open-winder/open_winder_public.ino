@@ -555,6 +555,7 @@ static constexpr int      RECIPE_EEPROM_ADDR = 1024;
 static constexpr uint8_t  RECIPE_SLOTS       = 8;
 static_assert(SAVED_EEPROM_ADDR + (int)sizeof(SavedSettings) <= RECIPE_EEPROM_ADDR, "recipes overlap saved settings");
 static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= E2END + 1, "recipe slots do not fit in EEPROM");
+static_assert(RECIPE_EEPROM_ADDR + RECIPE_SLOTS * (int)sizeof(RecipeSlot) <= 1600, "recipes overlap the area for local features");
 
 struct ChaosEntropyInfo {
   uint32_t seedMicros = 0;
@@ -1664,6 +1665,28 @@ uint32_t crc32Bytes(const void* data, size_t n) {
   return ~crc;
 }
 
+// -----------------------------------------------------------------------------
+// Optional local features. If local_features.h is in this folder it is compiled
+// in and supplies the functions below; otherwise they do nothing. A "slot" is 0
+// for the saved settings and 1..RECIPE_SLOTS for a saved recipe; "owner" is the
+// CRC of that record. EEPROM from LOCAL_EEPROM_ADDR up is reserved for them.
+// -----------------------------------------------------------------------------
+static constexpr int LOCAL_EEPROM_ADDR = 1600;
+
+#if __has_include("local_features.h")
+#include "local_features.h"
+#else
+bool featurePitchScale(float, float&) { return false; }   // true: scale the pitch at x (0 = BOTTOM, 1 = TOP)
+bool featureCommand(const String&, const String&, int) { return false; }  // true: command handled
+void featureReset() {}                                    // back to defaults
+void featureLoaded(uint8_t, uint32_t) {}                  // saved settings or a recipe were loaded
+bool featureSaved(uint8_t, uint32_t) { return true; }     // false: could not store
+void featurePrintJob() {}                                 // appended to the job summary line
+void featurePrintStored(uint8_t, uint32_t) {}             // appended to a saved record's line
+void featurePrintStatus() {}                              // its own line in stat
+void featureHelp() {}
+#endif
+
 uint32_t savedCrc32(const SavedSettings& s) { return crc32Bytes(&s, offsetof(SavedSettings, crc)); }
 
 static constexpr int32_t MAX_SPACE_UM = (int32_t)(((int64_t)TRAV_STEPS_PER_REV * TRAV_STEP_NM) / 1000);
@@ -1719,6 +1742,7 @@ void applySavedJobSettings() {
   normalizeTapConfig(false);
   cfg.driftCompSteps = saved.job.driftCompSteps;
   cfg.driftCompTurns = saved.job.driftCompTurns;
+  featureLoaded(0, saved.crc);
 }
 
 void applySavedTensionCalibration() {
@@ -1806,6 +1830,11 @@ void saveSettingsCommand() {
     return;
   }
 
+  if (!featureSaved(0, s.crc)) {
+    Serial.println("ERR save failed: read-back did not match");
+    return;
+  }
+
   saved = s;
   savedValid = true;
   Serial.println("OK settings saved; they load automatically at power-up");
@@ -1846,7 +1875,9 @@ void printSavedSettings() {
     if (i + 1 == saved.job.tapCount) Serial.print("]");
   }
   Serial.print(" driftcomp="); Serial.print(saved.job.driftCompSteps);
-  Serial.print("/"); Serial.println(saved.job.driftCompTurns);
+  Serial.print("/"); Serial.print(saved.job.driftCompTurns);
+  featurePrintStored(0, saved.crc);
+  Serial.println();
   Serial.print("TENSION: ");
   if (saved.tensionValid) {
     Serial.print("zero_raw="); Serial.print(saved.tension.zero);
@@ -1941,7 +1972,9 @@ void printJobSummary() {
   Serial.print(" space="); Serial.print(umToMm(cfg.space_um), 3);
   Serial.print(" chaos="); Serial.print(cfg.chaosEnable ? (int)cfg.chaosPct : 0);
   Serial.print("%/"); Serial.print(cfg.chaosPersistTurns);
-  Serial.print(" taps="); Serial.println(cfg.tapCount);
+  Serial.print(" taps="); Serial.print(cfg.tapCount);
+  featurePrintJob();
+  Serial.println();
 }
 
 void markJobEntered() {
@@ -1971,6 +2004,7 @@ void loadRecipeCommand(const String& name) {
     cfg.chaosPersistTurns = DEFAULT_CHAOS_PERSIST_TURNS;
     cfg.tapCount = 0;
     for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = 0;
+    featureReset();
     markJobEntered();
     Serial.print("OK recipe "); Serial.print(b->name); Serial.print(" (built-in): "); Serial.println(b->desc);
     Serial.print("  wire "); Serial.print(b->awg); Serial.print(" AWG ");
@@ -1998,6 +2032,7 @@ void loadRecipeCommand(const String& name) {
   cfg.tapCount = r.tapCount;
   for (uint8_t i = 0; i < 3; ++i) cfg.tapTargets[i] = r.tapTargets[i];
   normalizeTapConfig(false);
+  featureLoaded((uint8_t)(1 + slot), r.crc);
   markJobEntered();
   Serial.print("OK recipe "); Serial.print(r.name); Serial.println(" (saved)");
   printJobSummary();
@@ -2054,6 +2089,10 @@ void saveRecipeCommand(const String& name) {
     Serial.println("ERR saverecipe failed: EEPROM read-back did not match");
     return;
   }
+  if (!featureSaved((uint8_t)(1 + slot), r.crc)) {
+    Serial.println("ERR saverecipe failed: read-back did not match");
+    return;
+  }
   Serial.print("OK recipe "); Serial.print(r.name);
   Serial.println(replacing ? " updated" : " saved");
   printJobSummary();
@@ -2105,7 +2144,9 @@ void listRecipes() {
     Serial.print(" dir="); Serial.print(dirName(r.winderCW != 0));
     Serial.print(" chaos="); Serial.print(r.chaosEnable ? (int)r.chaosPct : 0);
     Serial.print("%/"); Serial.print(r.chaosPersistTurns);
-    Serial.print(" taps="); Serial.println(r.tapCount);
+    Serial.print(" taps="); Serial.print(r.tapCount);
+    featurePrintStored((uint8_t)(1 + i), r.crc);
+    Serial.println();
   }
   if (used == 0) Serial.println("  none yet: set up a job, then saverecipe <name>");
 }
@@ -2421,12 +2462,22 @@ void handleTraverseDemandOnWinderStep() {
   maybeReverseTraverse();
 
   int32_t baseSpaceUm = getEffectiveSpaceUm();
-  int32_t scaledSpace_um = (int32_t)lroundf((float)baseSpaceUm * getTraverseScale());
-  if (scaledSpace_um < 0) scaledSpace_um = 0;
+  int32_t scaledSpace_nm;
+  float localScale = 1.0f;
+  float x = (float)(traverse.positionSteps - rt.effectiveBottomSteps) /
+            (float)(rt.effectiveTopSteps - rt.effectiveBottomSteps);
+  if (!featurePitchScale(x, localScale)) {
+    scaledSpace_nm = (int32_t)lroundf((float)baseSpaceUm * getTraverseScale()) * 1000;
+  } else {
+    // Nanometres, so that rounding to whole um does not distort a varying pitch.
+    float nm = (float)baseSpaceUm * 1000.0f * getTraverseScale() * localScale;
+    scaledSpace_nm = (int32_t)lroundf(min(nm, (float)MAX_SPACE_UM * 1000.0f));
+  }
+  if (scaledSpace_nm < 0) scaledSpace_nm = 0;
 
   // Accumulate in nm: each winder step owes space/WINDER_STEPS_PER_REV of travel, and one
   // traverse step pays TRAV_STEP_NM of it. Exact for a 12.5 um step.
-  rt.traverseDemandNumer += (int64_t)scaledSpace_um * 1000;
+  rt.traverseDemandNumer += (int64_t)scaledSpace_nm;
   const int64_t DEN = (int64_t)WINDER_STEPS_PER_REV * (int64_t)TRAV_STEP_NM;
 
   while (rt.traverseDemandNumer >= DEN) {
@@ -3265,6 +3316,7 @@ void doReset(bool keepTensionCal) {
   chaosEntropy = ChaosEntropyInfo();
   tension = TensionData();
 
+  featureReset();
   applySavedJobSettings();  // dir / rpm / turns / space / taps / driftcomp from EEPROM, if saved
 
   if (keepTensionCal) {
@@ -3414,6 +3466,7 @@ void printStatus() {
   Serial.print("CHAOS_ENABLE: "); Serial.println(cfg.chaosEnable ? 1 : 0);
   Serial.print("CHAOS_PCT: "); Serial.println(cfg.chaosPct);
   Serial.print("CHAOS_PERSIST_TURNS: "); Serial.println(cfg.chaosPersistTurns);
+  featurePrintStatus();
   Serial.print("DRIFTCOMP_STEPS: "); Serial.println(cfg.driftCompSteps);
   Serial.print("DRIFTCOMP_TURNS: "); Serial.println(cfg.driftCompTurns);
 
@@ -3614,6 +3667,7 @@ void printHelp() {
   Serial.println("  tdrop on|off              // enable/disable adaptive tension-drop fault");
   Serial.println();
   Serial.println("[PICKUP RECIPES]");
+  featureHelp();
   Serial.println("  recipes                   // list built-in and saved recipes");
   Serial.println("  recipe <name>             // load dir/rpm/turns/space/chaos/taps (after defcal)");
   Serial.println("  saverecipe <name>         // store the current job under a name (8 slots)");
@@ -4317,6 +4371,8 @@ void processCommand(String line) {
     resetAll();
     return;
   }
+
+  if (featureCommand(cmd, lower, pos)) return;
 
   Serial.println("ERR unknown command");
 }

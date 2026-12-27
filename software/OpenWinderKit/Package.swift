@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "OpenWinderKit", targets: ["OpenWinderKit"]),
+        .library(name: "OpenWinderUI", targets: ["OpenWinderUI"]),
         .executable(name: "owterm", targets: ["owterm"]),
         .executable(name: "OpenWinderApp", targets: ["OpenWinderApp"]),
     ],
