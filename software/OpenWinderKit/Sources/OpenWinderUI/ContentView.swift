@@ -5,6 +5,9 @@ import OpenWinderKit
 public struct ContentView: View {
     @StateObject private var model: WinderViewModel
     @State private var tab = Self.monitor
+    @State private var isNamingRecipe = false
+    @State private var isConfirmingDelete = false
+    @State private var recipeName = ""
 
     private static let monitor = "monitor"
     private let tabs: [ExtensionTab]
@@ -44,6 +47,21 @@ public struct ContentView: View {
         }
         .frame(minWidth: 860, minHeight: 690)
         .task { model.refreshPorts() }
+        .onChange(of: model.isConnected) { connected in
+            if connected { Task { await model.refreshRecipes() } }
+        }
+        .alert("Save recipe", isPresented: $isNamingRecipe) {
+            TextField("Name", text: $recipeName)
+            Button("Save") { Task { await model.saveRecipe(named: recipeName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("1 to 15 characters: a-z, 0-9, - and _. An existing saved recipe is replaced.")
+        }
+        .confirmationDialog("Delete recipe \(model.selectedRecipe ?? "")?", isPresented: $isConfirmingDelete) {
+            Button("Delete", role: .destructive) {
+                if let name = model.selectedRecipe { Task { await model.deleteRecipe(named: name) } }
+            }
+        }
     }
 
     private var sidebar: some View {
@@ -68,6 +86,7 @@ public struct ContentView: View {
                 }
             }
             Section("Job") {
+                if !model.recipes.isEmpty { recipeControls }
                 Picker("Direction", selection: $model.clockwise) {
                     Text("CW").tag(true)
                     Text("CCW").tag(false)
@@ -81,7 +100,7 @@ public struct ContentView: View {
                 Button("Calibrate (defcal)") { Task { await model.calibrate() } }
                     .disabled(!model.isConnected || !model.dashboard.canCalibrate)
                 Button("Start") { Task { await model.start() } }
-                    .disabled(!model.isConnected || !model.dashboard.canStart || model.isStarting)
+                    .disabled(!model.isConnected || !model.dashboard.canStart || model.isStarting || model.isUsingRecipes)
                 HStack {
                     Button("Pause") { Task { await model.pause() } }
                         .disabled(!model.isConnected || !model.dashboard.canPause)
@@ -105,6 +124,33 @@ public struct ContentView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder private var recipeControls: some View {
+        let selection = Binding(get: { model.selectedRecipe },
+                                set: { name in Task { await model.selectRecipe(name) } })
+        let saved = model.recipes.filter { !$0.isBuiltin }
+        Picker("Recipe", selection: selection) {
+            Text("None").tag(String?.none)
+            Section("Built-in") {
+                ForEach(model.recipes.filter(\.isBuiltin)) { Text($0.name).tag(String?.some($0.name)) }
+            }
+            if !saved.isEmpty {
+                Section("Saved") {
+                    ForEach(saved) { Text($0.name).tag(String?.some($0.name)) }
+                }
+            }
+        }
+        .disabled(!model.canChangeRecipe)
+        HStack {
+            Button("Save as…") {
+                recipeName = saved.first { $0.name == model.selectedRecipe }?.name ?? ""
+                isNamingRecipe = true
+            }
+            Button("Delete") { isConfirmingDelete = true }
+                .disabled(!saved.contains { $0.name == model.selectedRecipe })
+        }
+        .disabled(!model.canChangeRecipe)
     }
 
     @ViewBuilder private var banner: some View {

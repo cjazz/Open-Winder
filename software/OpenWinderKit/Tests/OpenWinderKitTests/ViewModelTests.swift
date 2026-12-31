@@ -144,3 +144,67 @@ struct ViewModelTests {
         try await wait { model.link == .lost("test") }
     }
 }
+
+@MainActor
+@Suite("Recipes")
+struct RecipeTests {
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition())
+    }
+
+    @Test func readsTheFirmwareListing() {
+        let lines = [
+            "=== RECIPES ===",
+            "Built-in (rough starting points, adjust to your bobbin and target DCR):",
+            "  pbass  42 AWG pe space=0.071 turns=10000 rpm=400 dir=cw  - P-bass split coil, one half",
+            "Saved (8 slots):",
+            "  my-pbass  space=0.071 turns=9800 rpm=400 dir=cw chaos=19%/17 taps=0",
+            "  none yet: set up a job, then saverecipe <name>",
+        ]
+        #expect(RecipeSummary.list(from: lines) == [
+            RecipeSummary(name: "pbass", isBuiltin: true), RecipeSummary(name: "my-pbass", isBuiltin: false),
+        ])
+        #expect(JobSummary(line: "  dir=ccw rpm=400 turns=10000 space=0.071 chaos=19%/17 taps=0")?.clockwise == false)
+    }
+
+    @Test func loadSaveAndDeleteAgainstTheSimulator() async throws {
+        let model = WinderViewModel()
+        await model.connect(transport: SimulatedWinderTransport(), name: "test")
+        await model.refreshRecipes()
+        #expect(model.recipes.map(\.name) == ["pbass", "pbass-rw", "jbass-neck", "jbass-bridge"])
+
+        await model.selectRecipe("pbass-rw")
+        #expect(model.selectedRecipe == "pbass-rw" && !model.clockwise && model.turns == 10_000 && model.rpm == 400)
+
+        model.turns = 9_800
+        await model.saveRecipe(named: "My-PBass")
+        #expect(model.selectedRecipe == "my-pbass" && model.recipes.last == RecipeSummary(name: "my-pbass", isBuiltin: false))
+
+        model.turns = 1
+        await model.selectRecipe("my-pbass")
+        #expect(model.turns == 9_800 && !model.clockwise)
+
+        await model.saveRecipe(named: "pbass")
+        #expect(model.errorMessage?.contains("built-in") == true)
+
+        await model.deleteRecipe(named: "my-pbass")
+        #expect(model.selectedRecipe == nil && model.recipes.count == 4)
+    }
+
+    @Test func startKeepsEditsMadeAfterChoosingARecipe() async throws {
+        let model = WinderViewModel()
+        await model.connect(transport: SimulatedWinderTransport(), name: "test")
+        await model.selectRecipe("jbass-neck")
+        await model.calibrate()
+        try await wait { model.dashboard.canStart }
+        model.turns = 50
+        await model.start()
+        try await wait { model.dashboard.state == .runningAuto }
+        #expect(model.errorMessage == nil)
+        #expect(model.log.map(\.text).contains("> recipe jbass-neck"))
+        #expect(model.log.map(\.text).contains("OK turns=50"))
+        #expect(!model.canChangeRecipe)
+        await model.disconnect()
+    }
+}

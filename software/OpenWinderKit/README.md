@@ -64,6 +64,7 @@ let winder = WinderConnection(transport: sim)
 - Calibration takes 40 seconds (an estimate), and Start first moves the carriage to the bottom.
 - It recalibrates every 2,000 turns.
 - The traverse sweeps a 10 mm window with the firmware's default soft zone and chaos.
+- It has the built-in recipes and 8 slots for saved ones, which last until you disconnect.
 
 The **Sim speed** control runs it at 1× or 10×. At 1×, 8,000 turns at 500 rpm takes a little over 16 minutes. Tension readings are made up, and there are no taps or faults. The timing has not been compared with a real machine.
 
@@ -77,7 +78,8 @@ sh scripts/make-app.sh && open ".build/Open Winder.app"
 
 Pick **Simulator** (or a serial port), then **Connect**, **Calibrate (defcal)** and **Start**. The screen shows state, turns, rpm, traverse position, limits, a tension chart and a log, with Pause, Resume, Clear fault and Stop (⌘.). `swift run OpenWinderApp` also works.
 
-- Connecting sends nothing. Calibrate and Start move a real machine.
+- Connecting sends only `recipes`, to fill the Recipe menu. Calibrate and Start move a real machine.
+- Choosing a recipe loads it on the winder and copies its settings into the job fields. **Save as…** stores the fields on the winder, and **Delete** removes a saved recipe. Start reloads the chosen recipe for its chaos and taps, then applies the fields. The menu is hidden if the firmware has no recipes.
 - Start sends `dir`, `rpm`, `turns` and `space` first, and sends `start` only if all are accepted and Stop was not pressed meanwhile. These override the rpm and space that `defcal` loaded.
 - The app's Stop is not an emergency stop. Use the power switch.
 - The state is unknown right after connecting to a real winder until it prints something that reveals it; Calibrate is available then, so check the machine is idle first.
