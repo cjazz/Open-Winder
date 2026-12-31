@@ -4,7 +4,8 @@ import Foundation
 /// without hardware.
 ///
 /// It implements a small subset: `dir`, `rpm`, `turns`, `space`, `defcal`, `start`, `pause`, `resume`,
-/// `stop`, `stat`, `help`. Reply wording and the STATUS line follow the firmware, but the behaviour is an
+/// `stop`, `stat`, `help`, `recipes`, `recipe`, `saverecipe`, `delrecipe`. Saved recipes last only as long as
+/// the simulator, and hold no chaos or tap settings. Reply wording and the STATUS line follow the firmware, but the behaviour is an
 /// approximation: refine it from real transcripts recorded with `owterm monitor --log`. Commands outside
 /// the subset get `ERR simulator: command not implemented`, which the real firmware never prints.
 ///
@@ -48,6 +49,23 @@ public final class SimulatedWinderTransport: WinderTransport, @unchecked Sendabl
     private var ticker: Task<Void, Never>?
     private var speedFactor = 1.0
 
+    private struct Recipe {
+        var name: String
+        var cw: Bool
+        var rpm: Int
+        var turns: Int
+        var spaceMicrons: Int
+    }
+
+    /// The firmware's built-in recipes: 42 AWG single build at 400 rpm.
+    private static let builtinRecipes = [
+        Recipe(name: "pbass", cw: true, rpm: 400, turns: 10_000, spaceMicrons: 71),
+        Recipe(name: "pbass-rw", cw: false, rpm: 400, turns: 10_000, spaceMicrons: 71),
+        Recipe(name: "jbass-neck", cw: true, rpm: 400, turns: 8_000, spaceMicrons: 71),
+        Recipe(name: "jbass-bridge", cw: true, rpm: 400, turns: 8_500, spaceMicrons: 71),
+    ]
+    private static let recipeSlots = 8
+
     private enum Activity: Equatable {
         case none
         case calibrating(left: Double, returnTo: MachineState, isRecalibration: Bool)
@@ -76,6 +94,7 @@ public final class SimulatedWinderTransport: WinderTransport, @unchecked Sendabl
         var chaosTurnsLeft = 0.0
         var random: UInt64 = 0x9E3779B97F4A7C15
         var sinceStatus = 0.0
+        var savedRecipes: [Recipe] = []
 
         var haveRequiredSettings: Bool { haveDir && haveRPM && haveTurns && haveSpace }
         var turnsDone: Int { min(totalTurns, Int(turns + 1e-6)) }
@@ -379,8 +398,84 @@ public final class SimulatedWinderTransport: WinderTransport, @unchecked Sendabl
             emit("OPEN WINDER COMMANDS")
             emit("  start / pause / resume / stop")
             emit("  dir / rpm / turns / space")
+        case "recipes":
+            listRecipes()
+        case "recipe":
+            loadRecipe(arg)
+        case "saverecipe":
+            saveRecipe(arg)
+        case "delrecipe":
+            deleteRecipe(arg)
         default:
             emit(addOn?.reply(to: words) ?? "ERR simulator: command not implemented")
         }
+    }
+
+    // MARK: - Recipes (called with the lock held)
+
+    private func summary(_ r: Recipe) -> String {
+        "space=\(String(format: "%.3f", Double(r.spaceMicrons) / 1000)) turns=\(r.turns) rpm=\(r.rpm) dir=\(r.cw ? "cw" : "ccw")"
+    }
+
+    private func listRecipes() {
+        emit("=== RECIPES ===")
+        emit("Built-in (rough starting points, adjust to your bobbin and target DCR):")
+        for r in Self.builtinRecipes { emit("  \(r.name)  42 AWG pe \(summary(r))") }
+        emit("Saved (\(Self.recipeSlots) slots):")
+        for r in model.savedRecipes { emit("  \(r.name)  \(summary(r))") }
+        if model.savedRecipes.isEmpty { emit("  none yet: set up a job, then saverecipe <name>") }
+    }
+
+    private var recipeChangeAllowed: Bool {
+        !model.state.isMoving && model.state != .pausedAuto && model.state != .tapPause
+    }
+
+    private func loadRecipe(_ name: String) {
+        guard recipeChangeAllowed else {
+            return emit("ERR recipe refused while moving or with a wind paused (stop the wind first)")
+        }
+        let builtin = Self.builtinRecipes.first { $0.name == name }
+        guard let r = builtin ?? model.savedRecipes.first(where: { $0.name == name }) else {
+            return emit("ERR no recipe by that name (recipes lists them)")
+        }
+        model.cw = r.cw; model.rpm = r.rpm; model.totalTurns = r.turns; model.spaceMicrons = r.spaceMicrons
+        model.haveDir = true; model.haveRPM = true; model.haveTurns = true; model.haveSpace = true
+        emit("OK recipe \(r.name) (\(builtin == nil ? "saved" : "built-in"))")
+        emit("  dir=\(r.cw ? "cw" : "ccw") rpm=\(r.rpm) turns=\(r.turns) space=\(String(format: "%.3f", Double(r.spaceMicrons) / 1000))")
+    }
+
+    private func saveRecipe(_ name: String) {
+        guard recipeChangeAllowed else {
+            return emit("ERR saverecipe refused while moving or with a wind paused (stop the wind first)")
+        }
+        guard RecipeSummary.isValidName(name) else {
+            return emit("ERR use: saverecipe <name>   (1-15 chars: a-z 0-9 - _)")
+        }
+        if Self.builtinRecipes.contains(where: { $0.name == name }) {
+            return emit("ERR that name is a built-in recipe; pick another (e.g. add your initials)")
+        }
+        let r = Recipe(name: name, cw: model.cw, rpm: model.rpm, turns: model.totalTurns,
+                       spaceMicrons: model.spaceMicrons)
+        if let i = model.savedRecipes.firstIndex(where: { $0.name == name }) {
+            model.savedRecipes[i] = r
+            emit("OK recipe \(name) updated")
+        } else if model.savedRecipes.count < Self.recipeSlots {
+            model.savedRecipes.append(r)
+            emit("OK recipe \(name) saved")
+        } else {
+            emit("ERR all recipe slots are in use; delrecipe one first")
+        }
+    }
+
+    private func deleteRecipe(_ name: String) {
+        if model.state.isMoving { return emit("ERR stop all motion before delrecipe") }
+        if Self.builtinRecipes.contains(where: { $0.name == name }) {
+            return emit("ERR built-in recipes cannot be deleted")
+        }
+        guard let i = model.savedRecipes.firstIndex(where: { $0.name == name }) else {
+            return emit("ERR no saved recipe by that name")
+        }
+        model.savedRecipes.remove(at: i)
+        emit("OK recipe \(name) deleted")
     }
 }
